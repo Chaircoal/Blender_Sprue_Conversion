@@ -1,3 +1,5 @@
+import math
+
 import bmesh
 import bpy
 from mathutils import Vector
@@ -50,9 +52,8 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
         min_painted_gate_gap = 10.0  # closest a gate may be (mm) to another when it goes on a different painted region
 
         min_gate_fit = 0.75  # how much of the gate's end must sit on flat surface (1.0 = all of it)
-        max_gate_slope = (
-            1.0  # steepest a gate may be, as rise over run (1.0 = 45 degrees)
-        )
+        max_gate_slope_deg = 10.0  # steepest a gate may climb or drop (0 = flat)
+        max_gate_slope = math.tan(math.radians(max_gate_slope_deg))  # as rise over run
         fallback_gate_fit = (
             0.5  # extra gates settle for this if nothing fits as well as min_gate_fit
         )
@@ -62,6 +63,7 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
         gate_radius = settings.gate_diameter / 2
         poor_fit_parts = []  # (part name, fit) for parts where gate 1 doesn't sit flat
         missing_gate_parts = []  # (part name, extra gates wanted, extra gates placed)
+        unfaceable_parts = []  # parts whose paint can't face a gate once lying flat
 
         gate_extend_max_distance = 15.0  # a gate this close (mm) to the Y trunk or outer frame runs straight into it
         gate_extend_overlap = 1.0  # how far (mm) the link bar goes into the wall so the two meshes overlap
@@ -104,14 +106,16 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
             )
 
             for part_obj, volume in quad_parts:
-                # Orient part so painted area is facing along the x-axis
+                # Lay the part flat, then turn the painted area to face along the x-axis
                 face_dir = Vector((-sign.x, 0.0, 0.0))
-                painted_point, has_priority = utils.orient_part(
+                painted_point, has_priority, gate_can_face = utils.orient_part(
                     context, part_obj, min_weight, face_dir
                 )
                 plane_z = painted_point.z
                 if not has_priority:
                     missing_priority = True
+                elif not gate_can_face:
+                    unfaceable_parts.append(part_obj.name)
 
                 # Get the part's size and centre from its bounding box
                 mn, mx = utils.local_bounds(part_obj)
@@ -487,6 +491,13 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
 
         if missing_priority:
             self.report({"WARNING"}, "Some parts had no painted gate priority.")
+
+        if unfaceable_parts:
+            self.report(
+                {"WARNING"},
+                "Painted area can't face a gate with the part lying flat "
+                "(paint a side edge instead): " + ", ".join(unfaceable_parts),
+            )
 
         if poor_fit_parts:
             descriptions = []

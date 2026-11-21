@@ -3,12 +3,13 @@ import math
 import bmesh
 import bpy
 import numpy as np
-from mathutils import Matrix, Vector
+from mathutils import Matrix, Quaternion, Vector
 
 from .. import mesh_utils
 from ..priority_brush.utils import get_priority_values
 
-DEBUG = False  # set to False to silence the [SPRUE] prints in the system console
+DEBUG = False
+GATE_MAX_FACING_ANGLE_DEG = 10.0
 
 
 def debug(*args):
@@ -18,9 +19,10 @@ def debug(*args):
 
 
 #  GATE-PLANE ORIENTATION
-# Work out which direction the painted gate-priority area faces, so orient_part
-# can turn that area toward the injection point. With nothing painted we look
-# for the largest flat patch instead (find_flat_gate_region).
+# Work out where and which way the painted gate-priority area faces. orient_part
+# lays the part flat first (find_thinnest_axis), then turns the painted faces
+# toward the injection point (best_turn_toward). With nothing painted we look
+# for the largest flat patch on the part's sides instead (find_flat_gate_region).
 
 
 def get_weighted_vertices_local(obj, min_weight=0.02):
@@ -157,7 +159,8 @@ def axis_for_line_shaped_paint(obj, M, fit, min_weight):
 def compute_gate_plane_axis(obj, bm, min_weight=0.02):
     """
     Decide which local-space axis of obj the painted gate-priority area faces.
-    orient_part later rotates this axis to point at the injection point.
+    orient_part uses the plane point and has_priority (the axis is no longer
+    used to orient the part, which lies flat first).
       1. the painted vertices are fitted with a plane, and the plane's normal is the axis
       2. if the paint is a thin strip the plane is ambiguous, so the direction the
          painted faces actually face is used (axis_for_line_shaped_paint)
@@ -256,8 +259,8 @@ def get_painted_normal(obj, min_weight):
 
 def get_painted_faces(obj, min_weight):
     """
-    Every painted face of obj as (weight, face_centre_world), strongest first.
-    World space, so the part must already be placed and
+    Every painted face of obj as (weight, face_centre_world, face_normal_world),
+    strongest first. World space, so the part must already be placed and
     context.view_layer.update() called so obj.matrix_world is current.
     """
     weights = get_priority_values(obj)
@@ -266,11 +269,14 @@ def get_painted_faces(obj, min_weight):
 
     face_weights = get_face_weights(obj, weights, min_weight)
     matrix = obj.matrix_world
+    normal_matrix = matrix.to_3x3().inverted_safe().transposed()
 
     painted_faces = []
     for face_index, weight in face_weights.items():
-        centre_world = matrix @ obj.data.polygons[face_index].center
-        painted_faces.append((weight, centre_world))
+        poly = obj.data.polygons[face_index]
+        centre_world = matrix @ poly.center
+        normal_world = (normal_matrix @ poly.normal).normalized()
+        painted_faces.append((weight, centre_world, normal_world))
 
     painted_faces.sort(key=lambda face: face[0], reverse=True)
     return painted_faces
@@ -282,7 +288,7 @@ def find_painted_clusters(obj, min_weight=0.05):
     edges), so separate paint blobs on the same part stay separate.
 
     Returns a list of regions, strongest first. Each region is a list of
-    (weight, face_centre_world), strongest face first. The list is empty if
+    (weight, face_centre_world, face_normal_world), strongest face first. The list is empty if
     nothing was painted above min_weight.
     World space, so the part must already be placed and
     context.view_layer.update() called so obj.matrix_world is current.
@@ -297,6 +303,7 @@ def find_painted_clusters(obj, min_weight=0.05):
 
     mesh = obj.data
     matrix = obj.matrix_world
+    normal_matrix = matrix.to_3x3().inverted_safe().transposed()
 
     bm = bmesh.new()
     bm.from_mesh(mesh)
@@ -329,8 +336,10 @@ def find_painted_clusters(obj, min_weight=0.05):
     for cluster in clusters:
         region = []
         for face_index in cluster:
-            centre_world = matrix @ mesh.polygons[face_index].center
-            region.append((face_weights[face_index], centre_world))
+            poly = mesh.polygons[face_index]
+            centre_world = matrix @ poly.center
+            normal_world = (normal_matrix @ poly.normal).normalized()
+            region.append((face_weights[face_index], centre_world, normal_world))
         region.sort(key=lambda face: face[0], reverse=True)
         regions.append(region)
 
@@ -628,9 +637,18 @@ def distribute_parts_to_quadrants(sorted_parts):
 
 def orient_part(context, obj, min_weight, face_dir):
     """
-    Point the painted gate area along face_dir, then spin the part around
-    face_dir so it lies flat.
-    Returns (Z height of the painted spot after rotating, has_priority)
+    Lay the part flat (its thinnest direction along Z), then turn it around Z
+    so the painted gate area faces face_dir.
+
+    Turns the object around Z picks the angle where the most
+    painted surface (weighted by paint strength and area) points back at a
+    gate's end cap, so a gate coming in along -face_dir can sit on it.
+
+    Returns (painted_point, has_priority, gate_can_face):
+      painted_point - local position of the painted spot after rotating
+      has_priority  - False if nothing was painted
+      gate_can_face - False if, with the part lying flat, no painted face can
+                      point at a gate (for example only the top was painted)
     """
     bpy.ops.object.select_all(action="DESELECT")
     obj.select_set(True)
@@ -640,42 +658,164 @@ def orient_part(context, obj, min_weight, face_dir):
 
     # Read the heatmap
     bm = mesh_utils.get_bmesh(obj)
-    axis, plane_point, has_priority = compute_gate_plane_axis(
+    _axis, plane_point, has_priority = compute_gate_plane_axis(
         obj, bm, min_weight=min_weight
     )
 
-    if not has_priority:
-        axis, plane_point = find_flat_gate_region(bm)
+    thin_axis, thickness = find_thinnest_axis(obj)
+
+    if has_priority:
+        normals, strengths = get_painted_face_normals(obj, min_weight)
+    else:
+        # Nothing painted: aim the largest flat patch on the part's sides
+        axis, plane_point = find_flat_gate_region(bm, up_axis=thin_axis)
+        normals = np.array([[axis.x, axis.y, axis.z]])
+        strengths = np.array([1.0])
 
     if obj.mode != "EDIT":
         bm.free()
 
-    # get the centre of the part
-    verts = [v.co for v in obj.data.vertices]
-    centre = sum(verts, Vector()) / len(verts)
-
-    # pick the sign that points from the part's centre toward the painted spot
-    axis = axis.normalized()
-    if axis.dot(plane_point - centre) < 0:
-        axis = -axis
-
+    z_axis = Vector((0.0, 0.0, 1.0))
     target = face_dir.normalized()
-    quat = axis.rotation_difference(target)
 
-    # Apply that rotation and bake it into the mesh
+    # Try both ways up, and keep whichever lets the paint face the gate best
+    rotation = None
+    best_score = 0.0
+    for up in (thin_axis, -thin_axis):
+        flatten = up.rotation_difference(z_axis)
+        flat_normals = normals @ np.array(flatten.to_matrix()).T
+        angle, score = best_turn_toward(flat_normals, strengths, target)
+        if score > best_score:
+            best_score = score
+            rotation = Quaternion(z_axis, angle) @ flatten
+
+    gate_can_face = rotation is not None
+    if not gate_can_face:
+        # No painted face can point at a gate once the part lies flat, so at
+        # least turn the side the paint is on toward the injection point
+        flatten = thin_axis.rotation_difference(z_axis)
+        verts = [v.co for v in obj.data.vertices]
+        centre = sum(verts, Vector()) / len(verts)
+        offset = flatten @ (plane_point - centre)
+        angle = 0.0
+        if offset.xy.length > 1e-6:
+            angle = math.atan2(target.y, target.x) - math.atan2(offset.y, offset.x)
+        rotation = Quaternion(z_axis, angle) @ flatten
+
+    # Apply the rotation and bake it into the mesh
     obj.rotation_mode = "QUATERNION"
-    obj.rotation_quaternion = quat
+    obj.rotation_quaternion = rotation
     bpy.ops.object.transform_apply(location=False, rotation=True, scale=False)
 
-    # Spin around face_dir to lay the part flat
-    best_angle = spin_flat(context, obj, face_dir)
+    mn, mx = local_bounds(obj)
+    debug(
+        f"part '{obj.name}': thinnest width {thickness:.2f}, "
+        f"Z extent after {mx.z - mn.z:.2f}, gate facing score {best_score:.3f}"
+    )
 
-    # Track where the painted spot ended up after BOTH rotations,
-    # so the layout can put it at Z=0
-    spin = Matrix.Rotation(best_angle, 3, target)
-    painted_point = spin @ (quat @ plane_point)
+    # Track where the painted spot ended up, so the layout can put it at Z=0
+    painted_point = rotation @ plane_point
+    return painted_point, has_priority, gate_can_face
 
-    return painted_point, has_priority
+
+def find_thinnest_axis(obj):
+    """
+    The direction (local space) in which obj is thinnest, and its width there.
+
+    The thinnest direction of a shape is (almost always) at right angles to one
+    of the faces of its convex hull, so every hull face normal is tried, plus
+    the three principal axes of the vertices as a fallback. Width along a
+    direction is the distance between the two furthest-apart vertices measured
+    along it, so dense detail in one area doesn't skew the answer.
+
+    Returns (axis: Vector, width: float).
+    """
+    vertex_count = len(obj.data.vertices)
+    if vertex_count == 0:
+        return Vector((0.0, 0.0, 1.0)), 0.0
+
+    coords = np.empty(vertex_count * 3)
+    obj.data.vertices.foreach_get("co", coords)
+    points = coords.reshape(-1, 3)
+
+    candidates = []
+    if vertex_count >= 4:
+        bm = bmesh.new()
+        for v in obj.data.vertices:
+            bm.verts.new(v.co)
+        try:
+            hull = bmesh.ops.convex_hull(bm, input=bm.verts[:])
+            for element in hull["geom"]:
+                if isinstance(element, bmesh.types.BMFace):
+                    element.normal_update()
+                    if element.normal.length > 0.5:
+                        candidates.append(element.normal.normalized()[:])
+        except (RuntimeError, ValueError):
+            pass  # flat or degenerate mesh, the principal axes below still work
+        bm.free()
+
+    centred = points - points.mean(axis=0)
+    _eigvals, eigvecs = np.linalg.eigh(centred.T @ centred)
+    candidates.extend(eigvecs.T.tolist())
+
+    directions = np.array(candidates)
+    projected = points @ directions.T
+    widths = projected.max(axis=0) - projected.min(axis=0)
+    best = int(np.argmin(widths))
+    return Vector(directions[best]).normalized(), float(widths[best])
+
+
+def get_painted_face_normals(obj, min_weight):
+    """
+    Normals (local space, as an (N, 3) array) of every painted face, and how
+    much each one counts (paint weight times face area, as an (N,) array).
+    """
+    weights = get_priority_values(obj)
+    if not weights:
+        return np.zeros((0, 3)), np.zeros(0)
+
+    face_weights = get_face_weights(obj, weights, min_weight)
+    normals = []
+    strengths = []
+    for face_index, weight in face_weights.items():
+        poly = obj.data.polygons[face_index]
+        normals.append(poly.normal[:])
+        strengths.append(weight * poly.area)
+
+    if not normals:
+        return np.zeros((0, 3)), np.zeros(0)
+    return np.array(normals), np.array(strengths)
+
+
+def best_turn_toward(
+    normals, strengths, target, steps=72, max_angle_deg=GATE_MAX_FACING_ANGLE_DEG
+):
+    """
+    Find the turn around Z that points the most surface at target.
+
+    A face only counts if, after turning, its normal is within max_angle_deg of
+    target (it faces the end cap of a gate coming in along -target), and it
+    counts more the closer it is. normals is (N, 3), strengths is (N,).
+
+    Returns (angle, score). A score of 0 means no face can be turned to face target.
+    """
+    if len(normals) == 0:
+        return 0.0, 0.0
+
+    angles = np.linspace(0.0, 2.0 * math.pi, steps, endpoint=False)
+    cos_a = np.cos(angles)[:, None]
+    sin_a = np.sin(angles)[:, None]
+    nx, ny, nz = normals[:, 0], normals[:, 1], normals[:, 2]
+
+    # Every normal turned by every angle, dotted with target: (steps, N)
+    turned_x = cos_a * nx - sin_a * ny
+    turned_y = sin_a * nx + cos_a * ny
+    dots = turned_x * target.x + turned_y * target.y + nz * target.z
+
+    margin = np.maximum(0.0, dots - math.cos(math.radians(max_angle_deg)))
+    scores = margin @ strengths
+    best = int(np.argmax(scores))
+    return float(angles[best]), float(scores[best])
 
 
 def local_bounds(obj):
@@ -689,45 +829,29 @@ def local_bounds(obj):
     return mn, mx
 
 
-def spin_flat(context, obj, face_dir, steps=24):
-    """
-    Spin obj around face_dir so its bounding box is as short in Z as possible.
-    The painted face keeps pointing along face_dir
-    Returns the angle that was used.
-    """
-    mesh_pts = [v.co.copy() for v in obj.data.vertices]
-    best_angle, best_height = 0.0, float("inf")
-
-    # Try evenly spaced angles around a full circle and keep the flattest one
-    for i in range(steps):
-        angle = (2 * math.pi) * i / steps
-        rot = Matrix.Rotation(angle, 3, face_dir.normalized())
-        zs = [(rot @ p).z for p in mesh_pts]
-        height = max(zs) - min(zs)  # how tall the part would be at this angle
-        if height < best_height:
-            best_height, best_angle = height, angle
-
-    # Apply the best angle and bake it into the mesh
-    obj.rotation_mode = "AXIS_ANGLE"
-    obj.rotation_axis_angle = (best_angle, *face_dir.normalized())
-    bpy.ops.object.select_all(action="DESELECT")
-    obj.select_set(True)
-    context.view_layer.objects.active = obj
-    bpy.ops.object.transform_apply(location=False, rotation=True, scale=False)
-
-    return best_angle
-
-
-def find_flat_gate_region(bm, spread_deg=15.0):
+def find_flat_gate_region(bm, spread_deg=15.0, up_axis=None, max_tilt_deg=10.0):
     """
     Find the largest connected, flat patch on the part.
     A patch is flat when every face in it points within spread_deg of the
     face the patch started from. Studs, ridges and panel edges change the
     direction quickly, so they stop a patch from growing.
+
+    If up_axis is given (the direction that will end up as Z), only faces on
+    the part's sides are used: faces tilted more than max_tilt_deg from
+    horizontal can't face a gate, which runs (roughly) along the ground.
     """
     bm.faces.ensure_lookup_table()
     bm.normal_update()
     all_faces = list(bm.faces)
+
+    if up_axis is not None:
+        max_vertical = math.sin(math.radians(max_tilt_deg))
+        side_faces = [
+            f for f in all_faces if abs(f.normal.dot(up_axis)) <= max_vertical
+        ]
+        if side_faces:
+            all_faces = side_faces
+    allowed = {f.index for f in all_faces}
 
     # Smallest dot product two normals can have and still count as "the same direction"
     min_dot = math.cos(math.radians(spread_deg))
@@ -758,7 +882,7 @@ def find_flat_gate_region(bm, spread_deg=15.0):
 
             for edge in face.edges:
                 for neighbour in edge.link_faces:
-                    if neighbour.index in visited:
+                    if neighbour.index in visited or neighbour.index not in allowed:
                         continue
 
                     # Only join the patch if it points the same way as the seed
@@ -909,7 +1033,18 @@ def get_face_curvatures(obj):
 GATE_FIT_RIM_SAMPLES = 8
 
 
-def gate_fit_score(obj, base, tip, radius, depth_tolerance=0.5, max_angle_deg=30.0):
+def faces_gate(normal, gate_direction, max_angle_deg=GATE_MAX_FACING_ANGLE_DEG):
+    """
+    True if a surface with this normal faces the end cap of a gate running in
+    gate_direction, i.e. the normal points back along the gate to within
+    max_angle_deg. Both vectors must be in the same space.
+    """
+    return -normal.dot(gate_direction) >= math.cos(math.radians(max_angle_deg))
+
+
+def gate_fit_score(
+    obj, base, tip, radius, depth_tolerance=0.5, max_angle_deg=GATE_MAX_FACING_ANGLE_DEG
+):
     """
     How much of the gate's flat end cap would sit on the part, from 0.0 to 1.0.
 
@@ -920,8 +1055,9 @@ def gate_fit_score(obj, base, tip, radius, depth_tolerance=0.5, max_angle_deg=30
          something sooner, the path is blocked or the surface steps up (a
          ridge, a spike). If it hits later or not at all, the surface falls
          away (an edge, a hole). depth_tolerance is in mm.
-      2. The surface there faces the gate to within max_angle_deg, so it is
-         not a steep slope or the side of something.
+      2. The surface there faces the gate's end cap (its normal points back
+         along the gate) to within max_angle_deg, so it is not a steep slope,
+         the side of something, or the inside of the part.
 
     1.0 means the whole cap sits on flat surface, 0.5 means half of it hangs
     over an edge or step, 0.0 means the gate misses the part.
@@ -953,7 +1089,6 @@ def gate_fit_score(obj, base, tip, radius, depth_tolerance=0.5, max_angle_deg=30
     # ray_cast works in the object's local space, so convert
     to_local = obj.matrix_world.inverted()
     direction_local = (to_local.to_3x3() @ direction).normalized()
-    min_facing = math.cos(math.radians(max_angle_deg))
 
     passed = 0
     for offset in offsets:
@@ -970,8 +1105,9 @@ def gate_fit_score(obj, base, tip, radius, depth_tolerance=0.5, max_angle_deg=30
         if abs(hit_distance - gate_length) > depth_tolerance:
             continue
 
-        facing = abs(hit_normal.normalized().dot(direction_local))
-        if facing < min_facing:
+        # Signed on purpose: a normal pointing along the gate means the ray hit
+        # a back face (it started inside the part, or the normals are flipped)
+        if not faces_gate(hit_normal.normalized(), direction_local, max_angle_deg):
             continue
 
         passed += 1
@@ -984,13 +1120,19 @@ def find_best_gate_tip(
 ):
     """
     Look through the painted faces for the best place to land a gate.
-    painted_faces is [(weight, centre_world), ...] from get_painted_faces.
+    painted_faces is [(weight, centre_world, normal_world), ...] from
+    get_painted_faces / find_painted_clusters.
     base_x is where the gate starts (the gap just outside the part's edge).
 
     A candidate is only considered if the gate to it wouldn't be steeper than
-    max_slope. Among candidates where the gate fits (fit >= min_fit) the one
-    with the strongest paint wins, with a small preference for flatter gates.
+    max_slope, and if the face points back at the gate's end cap (faces_gate).
+    That rules out faces a gate could only reach by going through the part,
+    without spending a ray cast on them.
+    Among candidates where the gate fits (fit >= min_fit) the one with the
+    strongest paint wins, with a small preference for flatter gates.
     If none of them fit, the candidate that fits best is returned instead.
+    If no face points at the gate at all, the best of the others is returned,
+    so the part still gets a gate (its low fit gets reported as a warning).
 
     Returns (tip, fit): the tip is a world Vector and fit is its gate_fit_score.
     Returns (None, 0.0) if there was nothing to test.
@@ -1006,8 +1148,10 @@ def find_best_gate_tip(
     best_passing_fit = 0.0
     best_any_tip = None
     best_any_fit = -1.0
+    facing_tested = 0
+    not_facing = []  # centres of faces that don't point at the gate
 
-    for weight, centre in candidates:
+    for weight, centre, normal in candidates:
         base = Vector((base_x, centre.y, 0.0))
 
         # Gates start at Z = 0, so a tip far above or below is a steep gate
@@ -1018,6 +1162,11 @@ def find_best_gate_tip(
         if slope > max_slope:
             continue
 
+        if not faces_gate(normal, (centre - base).normalized()):
+            not_facing.append(centre)
+            continue
+
+        facing_tested += 1
         fit = gate_fit_score(obj, base, centre, gate_radius)
 
         if fit > best_any_fit:
@@ -1031,10 +1180,21 @@ def find_best_gate_tip(
                 best_passing_tip = centre
                 best_passing_fit = fit
 
+    # Nothing points at the gate: fall back to the best of the rest
+    if facing_tested == 0:
+        for centre in not_facing:
+            base = Vector((base_x, centre.y, 0.0))
+            fit = gate_fit_score(obj, base, centre, gate_radius)
+            if fit > best_any_fit:
+                best_any_fit = fit
+                best_any_tip = centre
+
     debug(
         "gate tip search:",
         len(candidates),
-        "painted faces tested, best fit =",
+        "painted faces,",
+        facing_tested,
+        "facing the gate, best fit =",
         round(best_any_fit, 2),
     )
 
@@ -1059,13 +1219,15 @@ def rank_gate_faces(obj, curvatures, toward_dir, base_x, other_base_x, max_slope
     matrix = obj.matrix_world
     rotation = matrix.to_3x3()
     side_to_side = base_x - other_base_x
+    min_alignment = math.cos(math.radians(GATE_MAX_FACING_ANGLE_DEG))
 
     ranked = []
     for poly in mesh.polygons:
-        # The face has to point (roughly) out of this side of the part
+        # The face has to point out of this side of the part, as closely as
+        # gate_fit_score will demand, or the test would be wasted on it
         normal_world = (rotation @ poly.normal).normalized()
         alignment = normal_world.dot(toward_dir)
-        if alignment < 0.5:
+        if alignment < min_alignment:
             continue
 
         centre_world = matrix @ poly.center
@@ -1110,7 +1272,7 @@ def region_has_gate(region, taken_tips, tolerance=0.01):
     Gate tips are always the centre of a painted face, so a region "has" a gate
     when one of its face centres is (almost exactly) at a tip.
     """
-    for weight, centre in region:
+    for _weight, centre, _normal in region:
         for tip in taken_tips:
             if (centre - tip).length < tolerance:
                 return True
@@ -1195,9 +1357,9 @@ def find_extra_gates(
 
         # Leave out faces that are too close to a gate we already have
         usable_faces = []
-        for weight, centre in region:
+        for weight, centre, normal in region:
             if not is_too_close(centre, taken, gap):
-                usable_faces.append((weight, centre))
+                usable_faces.append((weight, centre, normal))
 
         debug(
             f"painted region {region_number} ({description}): {len(region)} faces, "
