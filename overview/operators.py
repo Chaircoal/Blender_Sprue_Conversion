@@ -2,8 +2,8 @@
 
 import bpy
 
-from .priority_brush import utils
-from .sprue_gen import utils as sprue_utils
+from ..priority_brush import utils
+from ..sprue_gen import utils as sprue_utils
 
 GENERATED_PREFIXES = tuple(sprue_utils.GENERATED_NAME_PREFIXES)
 

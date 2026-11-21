@@ -9,39 +9,30 @@ from . import (
     dfm,
     mesh_segment,
     mesh_utils,
-    operators,
+    overview,
     priority_brush,
     sprue_gen,
-    ui,
 )
 
 if "bpy" in locals():
     import importlib
 
     importlib.reload(mesh_utils)
-    importlib.reload(operators)
 
+    importlib.reload(overview)
     importlib.reload(mesh_segment)
     importlib.reload(dfm)
     importlib.reload(priority_brush)
     importlib.reload(sprue_gen)
-    importlib.reload(ui)
 
 import bpy
 
 #  REGISTRATION
-CLASSES = [
-    operators.SPRUE_OT_ClearAll,
-    ui.SPRUE_PT_Main,
-]
 
-MODULES = [mesh_segment, dfm, priority_brush, sprue_gen]
+MODULES = [overview, mesh_segment, dfm, priority_brush, sprue_gen]
 
 
 def register():
-    for cls in CLASSES:
-        bpy.utils.register_class(cls)
-
     for module in MODULES:
         module.register()
 
@@ -49,9 +40,6 @@ def register():
 def unregister():
     for module in reversed(MODULES):
         module.unregister()
-
-    for cls in reversed(CLASSES):
-        bpy.utils.unregister_class(cls)
 
 
 if __name__ == "__main__":
