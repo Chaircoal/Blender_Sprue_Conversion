@@ -5,6 +5,7 @@ import traceback
 import bpy
 from numpy import asarray
 
+from ..overview.utils import show_loading_spinner
 from . import exceptions, utils
 
 
@@ -21,6 +22,8 @@ class SPRUE_OT_PreprocessMesh(bpy.types.Operator):
         return obj is not None and obj.type == "MESH"
 
     def execute(self, context):
+        show_loading_spinner()
+
         obj = context.active_object
 
         try:
@@ -51,6 +54,8 @@ class SPRUE_OT_DrawForeground(bpy.types.Operator):
         return obj is not None and obj.type == "MESH"
 
     def execute(self, context) -> set[str]:
+        show_loading_spinner()
+
         bpy.ops.object.mode_set(mode="EDIT")
         return {"FINISHED"}
 
@@ -68,6 +73,8 @@ class SPRUE_OT_GenerateBoundaries(bpy.types.Operator):
         return obj is not None and obj.type == "MESH"
 
     def execute(self, context) -> set[str]:
+        show_loading_spinner()
+
         obj = context.active_object
 
         try:
@@ -96,7 +103,6 @@ class SPRUE_OT_GenerateBoundaries(bpy.types.Operator):
             traceback.print_exc()
             self.report({"ERROR"}, f"{type(e).__name__}: {e!s}")
             return {"CANCELLED"}
-
         return {"FINISHED"}
 
 
@@ -113,6 +119,8 @@ class SPRUE_OT_SegmentMesh(bpy.types.Operator):
         return obj is not None and obj.type == "MESH"
 
     def execute(self, context: bpy.types.Context) -> set[str]:
+        show_loading_spinner()
+
         obj = context.active_object
 
         if len(obj.material_slots) < 2:

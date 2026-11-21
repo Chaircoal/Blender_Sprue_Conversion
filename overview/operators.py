@@ -2,6 +2,7 @@
 
 import bpy
 
+from ..overview.utils import show_loading_spinner
 from ..priority_brush import utils
 from ..sprue_gen import utils as sprue_utils
 
@@ -16,6 +17,8 @@ class SPRUE_OT_ClearAll(bpy.types.Operator):
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
+        show_loading_spinner()
+
         # Can't safely delete objects / vertex groups while in Edit or Weight Paint mode
         if context.mode != "OBJECT":
             bpy.ops.object.mode_set(mode="OBJECT")

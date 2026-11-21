@@ -2,6 +2,7 @@ import bmesh
 import bpy
 
 from .. import mesh_utils
+from ..overview.utils import show_loading_spinner
 from . import utils
 
 
@@ -19,6 +20,8 @@ class SPRUE_OT_AnalyzeMesh(bpy.types.Operator):
         )
 
     def execute(self, context):
+        show_loading_spinner()
+
         obj = context.active_object
         settings = context.scene.dfm_properties
 
@@ -119,6 +122,8 @@ class SPRUE_OT_SelectNonManifold(bpy.types.Operator):
         return False
 
     def execute(self, context):
+        show_loading_spinner()
+
         obj = context.active_object
         open_edge_indices = obj["_sprue_open_edge_indices"]
         non_manifold_edge_indices = obj["_sprue_non_manifold_edge_indices"]

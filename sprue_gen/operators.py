@@ -5,6 +5,7 @@ import bpy
 from mathutils import Vector
 
 from .. import mesh_utils
+from ..overview.utils import show_loading_spinner
 from . import utils
 
 
@@ -24,6 +25,8 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
         return context.mode == "OBJECT" and has_meshes
 
     def execute(self, context):
+        show_loading_spinner()
+
         settings = context.scene.spruegen_properties
         min_weight = settings.gate_priority_min_weight
 
