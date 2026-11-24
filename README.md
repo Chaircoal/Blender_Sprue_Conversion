@@ -39,6 +39,13 @@ Blender add-on to segment STL files of miniature models and automatically genera
 5. Repeat for other segments (press the “clear gate priority” button if you make mistakes)
 6. Once satisfied you are ready to move on and generate your sprue sheet.
 
+#### 🚫 Avoid mode
+Switch the toggle at the top of the Gate Priority panel from **Prefer** to **Avoid** to paint areas gates must stay off, such as a model's face or other detailed show surfaces.
+- Avoid always wins over Prefer where both are painted.
+- Gates are placed so their whole end cap stays clear of avoid areas.
+- If a part has nowhere clear for a gate, one is still placed on the least-affected spot and the build shows a warning naming the part.
+- You can flip between Prefer and Avoid while painting. Each map has its own clear button.
+
 ### 🔨 Build Sprue Frame
 1. Change settings to desired levels
 2. If parts are hidden within the tree they will not be included in the sprue. Ensure they are not if you do not want this.
