@@ -6,6 +6,7 @@ from mathutils import Vector
 
 from .. import mesh_utils
 from ..overview.utils import show_loading_spinner
+from ..priority_brush.utils import get_avoid_faces
 from . import utils
 
 
@@ -67,6 +68,7 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
         poor_fit_parts = []  # (part name, fit) for parts where gate 1 doesn't sit flat
         missing_gate_parts = []  # (part name, extra gates wanted, extra gates placed)
         unfaceable_parts = []  # parts whose paint can't face a gate once lying flat
+        avoid_touched_parts = []  # parts where a gate had to touch an avoid-painted area
 
         gate_extend_max_distance = 15.0  # a gate this close (mm) to the Y trunk or outer frame runs straight into it
         gate_extend_overlap = 1.0  # how far (mm) the link bar goes into the wall so the two meshes overlap
@@ -111,8 +113,12 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
             for part_obj, volume in quad_parts:
                 # Lay the part flat, then turn the painted area to face along the x-axis
                 face_dir = Vector((-sign.x, 0.0, 0.0))
+                # Faces painted "avoid". Indices survive orient_part baking the
+                # rotation in, so this set is good for the whole build
+                avoid_faces = get_avoid_faces(part_obj)
+                touched_avoid = False
                 painted_point, has_priority, gate_can_face = utils.orient_part(
-                    context, part_obj, min_weight, face_dir
+                    context, part_obj, min_weight, face_dir, avoid_faces
                 )
                 plane_z = painted_point.z
                 if not has_priority:
@@ -178,24 +184,59 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
 
                 if has_priority:
                     # Look through the painted faces for a spot where the gate really sits flat
-                    painted_faces = utils.get_painted_faces(part_obj, min_weight)
-                    better_tip, _best_fit = utils.find_best_gate_tip(
+                    painted_faces = utils.get_painted_faces(
+                        part_obj, min_weight, avoid_faces
+                    )
+                    better_tip, _best_fit, _avoid_hits = utils.find_best_gate_tip(
                         part_obj,
                         gate_base_x,
                         painted_faces,
                         gate_radius,
                         min_gate_fit,
                         max_gate_slope,
+                        avoid_faces=avoid_faces,
                     )
                     if better_tip is not None:
                         gate_tip = better_tip
 
                 gate_base = Vector((gate_base_x, gate_tip.y, 0.0))
 
-                # How much of the gate's end actually sits on the part
-                gate_fit = utils.gate_fit_score(
-                    part_obj, gate_base, gate_tip, gate_radius
+                # How much of the gate's end actually sits on the part, and
+                # whether it lands on (or runs into) an avoid-painted area
+                gate_fit, avoid_hits = utils.gate_cap_hits(
+                    part_obj, gate_base, gate_tip, gate_radius, avoid_faces
                 )
+
+                # Where a gate coming in from the far side of the part would start
+                far_base_x = far_edge_x - face_dir.x * gate_length
+
+                if avoid_hits > 0:
+                    # The usual spot touches avoid: look anywhere on the near
+                    # side for one that doesn't, and only keep touching avoid
+                    # if nothing better exists
+                    alt_tip, alt_fit, alt_hits = utils.find_clean_gate_tip(
+                        part_obj,
+                        face_dir,
+                        gate_base_x,
+                        far_base_x,
+                        gate_radius,
+                        min_gate_fit,
+                        max_gate_slope,
+                        avoid_faces,
+                    )
+                    # A clean gate that misses the part (fit 0) is no use
+                    alt_usable = alt_tip is not None and (
+                        alt_fit > 0.0 or gate_fit == 0.0
+                    )
+                    if alt_usable and (alt_hits, -alt_fit) < (avoid_hits, -gate_fit):
+                        gate_tip = alt_tip
+                        gate_fit, avoid_hits = alt_fit, alt_hits
+                        gate_base = Vector((gate_base_x, gate_tip.y, 0.0))
+                    touched_avoid = avoid_hits > 0
+                    utils.debug(
+                        f"part '{part_obj.name}': gate 1 moved off avoid area: "
+                        f"{not touched_avoid}"
+                    )
                 utils.debug(f"part '{part_obj.name}': gate 1 fit = {gate_fit:.2f}")
                 if gate_fit < min_gate_fit:
                     poor_fit_parts.append((part_obj.name, gate_fit))
@@ -222,9 +263,6 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
                 extra_wanted = min(extra_wanted, max_gates_per_part - 1)
 
                 if extra_wanted > 0:
-                    # Where a gate coming in from the far side of the part would start
-                    far_base_x = far_edge_x - face_dir.x * gate_length
-
                     # Closest two gate tips on the same part are allowed to be
                     part_height = mx.z - mn.z
                     part_diagonal = Vector((dim_x, dim_y, part_height)).length
@@ -244,6 +282,7 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
                         min_gap=min_gate_gap,
                         min_painted_gap=min_painted_gate_gap,
                         max_slope=max_gate_slope,
+                        avoid_faces=avoid_faces,
                     )
 
                     if len(extra_gates) < extra_wanted:
@@ -251,9 +290,10 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
                             (part_obj.name, extra_wanted, len(extra_gates))
                         )
 
-                    for gate_number, (extra_tip, side) in enumerate(
+                    for gate_number, (extra_tip, side, extra_avoid) in enumerate(
                         extra_gates, start=2
                     ):
+                        touched_avoid = touched_avoid or extra_avoid
                         if side > 0:
                             extra_base_x = gate_base.x
                             extend_dir_x = face_dir.x
@@ -273,6 +313,9 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
                         if extra_gate:
                             gate_objects.append(extra_gate)
                         feeder_jobs.append((extra_base, sign.y, extend_dir_x))
+
+                if touched_avoid:
+                    avoid_touched_parts.append(part_obj.name)
 
                 # Move along the row for the next part
                 offset_x += dim_x + runner_spacing
@@ -500,6 +543,13 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
                 {"WARNING"},
                 "Painted area can't face a gate with the part lying flat "
                 "(paint a side edge instead): " + ", ".join(unfaceable_parts),
+            )
+
+        if avoid_touched_parts:
+            self.report(
+                {"WARNING"},
+                "No gate spot clear of the avoid paint, so a gate touches it on: "
+                + ", ".join(avoid_touched_parts),
             )
 
         if poor_fit_parts:
