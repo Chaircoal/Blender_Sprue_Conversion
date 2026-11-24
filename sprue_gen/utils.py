@@ -6,7 +6,7 @@ import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
 from .. import mesh_utils
-from ..priority_brush.utils import get_priority_values
+from ..priority_brush.utils import get_effective_priority_values
 
 DEBUG = False
 GATE_MAX_FACING_ANGLE_DEG = 10.0
@@ -31,7 +31,7 @@ def get_weighted_vertices_local(obj, min_weight=0.02):
     whose painted gate-priority weight exceeds min_weight. Local (mesh) space,
     independent of the object's current transform. Empty list if nothing painted.
     """
-    weights = get_priority_values(obj)
+    weights = get_effective_priority_values(obj)
     if not weights:
         return []
     pts = []
@@ -200,13 +200,16 @@ def compute_gate_plane_axis(obj, bm, min_weight=0.02):
 
 
 #  SPRUE FRAME GENERATION
-def get_face_weights(obj, weights, min_weight):
+def get_face_weights(obj, weights, min_weight, avoid_faces=frozenset()):
     """
     Average painted weight of every face that is painted above min_weight.
+    Faces in avoid_faces (painted "avoid") are left out: avoid beats priority.
     Returns {face_index: average_weight}.
     """
     face_weights = {}
     for poly in obj.data.polygons:
+        if poly.index in avoid_faces:
+            continue
         vertex_weights = []
         for vertex_index in poly.vertices:
             if vertex_index < len(weights):
@@ -230,7 +233,7 @@ def get_painted_normal(obj, min_weight):
     different ways (for example paint on opposite sides of the part) that an
     average would be meaningless.
     """
-    weights = get_priority_values(obj)
+    weights = get_effective_priority_values(obj)
     if not weights:
         return None
 
@@ -257,17 +260,17 @@ def get_painted_normal(obj, min_weight):
     return total_normal.normalized()
 
 
-def get_painted_faces(obj, min_weight):
+def get_painted_faces(obj, min_weight, avoid_faces=frozenset()):
     """
     Every painted face of obj as (weight, face_centre_world, face_normal_world),
-    strongest first. World space, so the part must already be placed and
+    strongest first, leaving out faces in avoid_faces. World space, so the part must already be placed and
     context.view_layer.update() called so obj.matrix_world is current.
     """
-    weights = get_priority_values(obj)
+    weights = get_effective_priority_values(obj)
     if not weights:
         return []
 
-    face_weights = get_face_weights(obj, weights, min_weight)
+    face_weights = get_face_weights(obj, weights, min_weight, avoid_faces)
     matrix = obj.matrix_world
     normal_matrix = matrix.to_3x3().inverted_safe().transposed()
 
@@ -282,9 +285,9 @@ def get_painted_faces(obj, min_weight):
     return painted_faces
 
 
-def find_painted_clusters(obj, min_weight=0.05):
+def find_painted_clusters(obj, min_weight=0.05, avoid_faces=frozenset()):
     """
-    Group the painted faces into connected regions (a flood-fill over shared
+    Group the painted faces (minus any in avoid_faces) into connected regions (a flood-fill over shared
     edges), so separate paint blobs on the same part stay separate.
 
     Returns a list of regions, strongest first. Each region is a list of
@@ -293,11 +296,11 @@ def find_painted_clusters(obj, min_weight=0.05):
     World space, so the part must already be placed and
     context.view_layer.update() called so obj.matrix_world is current.
     """
-    weights = get_priority_values(obj)
+    weights = get_effective_priority_values(obj)
     if not weights or max(weights, default=0.0) <= min_weight:
         return []
 
-    face_weights = get_face_weights(obj, weights, min_weight)
+    face_weights = get_face_weights(obj, weights, min_weight, avoid_faces)
     if not face_weights:
         return []
 
@@ -635,7 +638,7 @@ def distribute_parts_to_quadrants(sorted_parts):
     return quadrants
 
 
-def orient_part(context, obj, min_weight, face_dir):
+def orient_part(context, obj, min_weight, face_dir, avoid_faces=frozenset()):
     """
     Lay the part flat (its thinnest direction along Z), then turn it around Z
     so the painted gate area faces face_dir.
@@ -643,6 +646,10 @@ def orient_part(context, obj, min_weight, face_dir):
     Turns the object around Z picks the angle where the most
     painted surface (weighted by paint strength and area) points back at a
     gate's end cap, so a gate coming in along -face_dir can sit on it.
+
+    Faces in avoid_faces (painted "avoid") never count as somewhere to aim a
+    gate. Face indices don't change when the rotation is baked in, so the same
+    set stays valid for the rest of the build.
 
     Returns (painted_point, has_priority, gate_can_face):
       painted_point - local position of the painted spot after rotating
@@ -665,10 +672,12 @@ def orient_part(context, obj, min_weight, face_dir):
     thin_axis, thickness = find_thinnest_axis(obj)
 
     if has_priority:
-        normals, strengths = get_painted_face_normals(obj, min_weight)
+        normals, strengths = get_painted_face_normals(obj, min_weight, avoid_faces)
     else:
         # Nothing painted: aim the largest flat patch on the part's sides
-        axis, plane_point = find_flat_gate_region(bm, up_axis=thin_axis)
+        axis, plane_point = find_flat_gate_region(
+            bm, up_axis=thin_axis, avoid_faces=avoid_faces
+        )
         normals = np.array([[axis.x, axis.y, axis.z]])
         strengths = np.array([1.0])
 
@@ -765,16 +774,16 @@ def find_thinnest_axis(obj):
     return Vector(directions[best]).normalized(), float(widths[best])
 
 
-def get_painted_face_normals(obj, min_weight):
+def get_painted_face_normals(obj, min_weight, avoid_faces=frozenset()):
     """
     Normals (local space, as an (N, 3) array) of every painted face, and how
     much each one counts (paint weight times face area, as an (N,) array).
     """
-    weights = get_priority_values(obj)
+    weights = get_effective_priority_values(obj)
     if not weights:
         return np.zeros((0, 3)), np.zeros(0)
 
-    face_weights = get_face_weights(obj, weights, min_weight)
+    face_weights = get_face_weights(obj, weights, min_weight, avoid_faces)
     normals = []
     strengths = []
     for face_index, weight in face_weights.items():
@@ -829,7 +838,9 @@ def local_bounds(obj):
     return mn, mx
 
 
-def find_flat_gate_region(bm, spread_deg=15.0, up_axis=None, max_tilt_deg=10.0):
+def find_flat_gate_region(
+    bm, spread_deg=15.0, up_axis=None, max_tilt_deg=10.0, avoid_faces=frozenset()
+):
     """
     Find the largest connected, flat patch on the part.
     A patch is flat when every face in it points within spread_deg of the
@@ -839,6 +850,9 @@ def find_flat_gate_region(bm, spread_deg=15.0, up_axis=None, max_tilt_deg=10.0):
     If up_axis is given (the direction that will end up as Z), only faces on
     the part's sides are used: faces tilted more than max_tilt_deg from
     horizontal can't face a gate, which runs (roughly) along the ground.
+
+    Faces in avoid_faces (painted "avoid") are left out, unless that would
+    leave nothing at all.
     """
     bm.faces.ensure_lookup_table()
     bm.normal_update()
@@ -851,6 +865,11 @@ def find_flat_gate_region(bm, spread_deg=15.0, up_axis=None, max_tilt_deg=10.0):
         ]
         if side_faces:
             all_faces = side_faces
+
+    if avoid_faces:
+        allowed_faces = [f for f in all_faces if f.index not in avoid_faces]
+        if allowed_faces:
+            all_faces = allowed_faces
     allowed = {f.index for f in all_faces}
 
     # Smallest dot product two normals can have and still count as "the same direction"
@@ -1045,8 +1064,30 @@ def faces_gate(normal, gate_direction, max_angle_deg=GATE_MAX_FACING_ANGLE_DEG):
 def gate_fit_score(
     obj, base, tip, radius, depth_tolerance=0.5, max_angle_deg=GATE_MAX_FACING_ANGLE_DEG
 ):
+    """How much of the gate's end cap sits on the part (see gate_cap_hits)."""
+    fit, _avoid_hits = gate_cap_hits(
+        obj, base, tip, radius, depth_tolerance=depth_tolerance,
+        max_angle_deg=max_angle_deg,
+    )
+    return fit
+
+
+def gate_cap_hits(
+    obj,
+    base,
+    tip,
+    radius,
+    avoid_faces=frozenset(),
+    depth_tolerance=0.5,
+    max_angle_deg=GATE_MAX_FACING_ANGLE_DEG,
+):
     """
-    How much of the gate's flat end cap would sit on the part, from 0.0 to 1.0.
+    Returns (fit, avoid_hits).
+
+    fit: how much of the gate's flat end cap would sit on the part, from 0.0 to 1.0.
+    avoid_hits: how many of the sample rays hit a face in avoid_faces (painted
+    "avoid" by the user). Any hit means the gate would touch or pass over an
+    avoid area, so callers should treat avoid_hits > 0 as a last resort.
 
     The gate is a cylinder from base to tip. We test the middle of the end cap
     plus GATE_FIT_RIM_SAMPLES points around its rim. Each test shoots a ray
@@ -1091,6 +1132,7 @@ def gate_fit_score(
     direction_local = (to_local.to_3x3() @ direction).normalized()
 
     passed = 0
+    avoid_hits = 0
     for offset in offsets:
         origin_local = to_local @ (base + offset)
 
@@ -1100,6 +1142,11 @@ def gate_fit_score(
         )
         if not hit:
             continue
+
+        # Counted whatever the depth: a ray stopped early by an avoid face means
+        # the gate would run into that surface on its way in
+        if hit_index in avoid_faces:
+            avoid_hits += 1
 
         hit_distance = (hit_location - origin_local).length
         if abs(hit_distance - gate_length) > depth_tolerance:
@@ -1112,33 +1159,48 @@ def gate_fit_score(
 
         passed += 1
 
-    return passed / len(offsets)
+    return passed / len(offsets), avoid_hits
 
 
 def find_best_gate_tip(
-    obj, base_x, painted_faces, gate_radius, min_fit, max_slope, max_candidates=150
+    obj,
+    base_x,
+    painted_faces,
+    gate_radius,
+    min_fit,
+    max_slope,
+    max_candidates=150,
+    avoid_faces=frozenset(),
 ):
     """
     Look through the painted faces for the best place to land a gate.
     painted_faces is [(weight, centre_world, normal_world), ...] from
-    get_painted_faces / find_painted_clusters.
+    get_painted_faces / find_painted_clusters. Each entry may carry a 4th item,
+    the face index, so faces painted "avoid" (in avoid_faces) can be skipped.
     base_x is where the gate starts (the gap just outside the part's edge).
 
     A candidate is only considered if the gate to it wouldn't be steeper than
     max_slope, and if the face points back at the gate's end cap (faces_gate).
     That rules out faces a gate could only reach by going through the part,
     without spending a ray cast on them.
-    Among candidates where the gate fits (fit >= min_fit) the one with the
-    strongest paint wins, with a small preference for flatter gates.
-    If none of them fit, the candidate that fits best is returned instead.
+
+    Candidates whose gate touches no avoid face ("clean") always beat ones
+    that do. Among clean candidates where the gate fits (fit >= min_fit) the
+    one with the strongest paint wins, with a small preference for flatter
+    gates. If none of them fit, the clean candidate that fits best is returned
+    instead. Only if there is no clean candidate at all is a gate that touches
+    avoid returned: the one touching it least, then the best fitting.
     If no face points at the gate at all, the best of the others is returned,
     so the part still gets a gate (its low fit gets reported as a warning).
 
-    Returns (tip, fit): the tip is a world Vector and fit is its gate_fit_score.
-    Returns (None, 0.0) if there was nothing to test.
+    Returns (tip, fit, avoid_hits): the tip is a world Vector, fit is its
+    gate_fit_score and avoid_hits how many sample rays hit an avoid face.
+    Returns (None, 0.0, 0) if there was nothing to test.
     """
     # Painted areas can have thousands of faces, so test an evenly spread sample
-    candidates = list(painted_faces)
+    candidates = [
+        face for face in painted_faces if len(face) < 4 or face[3] not in avoid_faces
+    ]
     if len(candidates) > max_candidates:
         step = len(candidates) // max_candidates
         candidates = candidates[::step]
@@ -1146,12 +1208,23 @@ def find_best_gate_tip(
     best_passing_tip = None
     best_passing_quality = None
     best_passing_fit = 0.0
-    best_any_tip = None
-    best_any_fit = -1.0
+    best_clean_tip = None
+    best_clean_fit = -1.0
+    best_dirty = None  # (avoid_hits, -fit, tip): smallest is the least bad
     facing_tested = 0
     not_facing = []  # centres of faces that don't point at the gate
 
-    for weight, centre, normal in candidates:
+    def consider_fallback(centre, fit, avoid_hits):
+        nonlocal best_clean_tip, best_clean_fit, best_dirty
+        if avoid_hits == 0:
+            if fit > best_clean_fit:
+                best_clean_fit = fit
+                best_clean_tip = centre
+        elif best_dirty is None or (avoid_hits, -fit) < best_dirty[:2]:
+            best_dirty = (avoid_hits, -fit, centre)
+
+    for candidate in candidates:
+        weight, centre, normal = candidate[:3]
         base = Vector((base_x, centre.y, 0.0))
 
         # Gates start at Z = 0, so a tip far above or below is a steep gate
@@ -1167,13 +1240,12 @@ def find_best_gate_tip(
             continue
 
         facing_tested += 1
-        fit = gate_fit_score(obj, base, centre, gate_radius)
+        fit, avoid_hits = gate_cap_hits(
+            obj, base, centre, gate_radius, avoid_faces=avoid_faces
+        )
+        consider_fallback(centre, fit, avoid_hits)
 
-        if fit > best_any_fit:
-            best_any_fit = fit
-            best_any_tip = centre
-
-        if fit >= min_fit:
+        if fit >= min_fit and avoid_hits == 0:
             quality = weight - 0.25 * (slope / max_slope)
             if best_passing_quality is None or quality > best_passing_quality:
                 best_passing_quality = quality
@@ -1184,28 +1256,93 @@ def find_best_gate_tip(
     if facing_tested == 0:
         for centre in not_facing:
             base = Vector((base_x, centre.y, 0.0))
-            fit = gate_fit_score(obj, base, centre, gate_radius)
-            if fit > best_any_fit:
-                best_any_fit = fit
-                best_any_tip = centre
+            fit, avoid_hits = gate_cap_hits(
+                obj, base, centre, gate_radius, avoid_faces=avoid_faces
+            )
+            consider_fallback(centre, fit, avoid_hits)
 
     debug(
         "gate tip search:",
         len(candidates),
-        "painted faces,",
+        "candidate faces,",
         facing_tested,
-        "facing the gate, best fit =",
-        round(best_any_fit, 2),
+        "facing the gate, best clean fit =",
+        round(best_clean_fit, 2),
+        "| fallback touching avoid:",
+        best_dirty is not None,
     )
 
     if best_passing_tip is not None:
-        return best_passing_tip, best_passing_fit
-    if best_any_tip is not None:
-        return best_any_tip, best_any_fit
-    return None, 0.0
+        return best_passing_tip, best_passing_fit, 0
+    # A clean gate that misses the part entirely (fit 0) is no use, so in that
+    # case a gate touching avoid is the better last resort
+    if best_clean_tip is not None and (best_clean_fit > 0.0 or best_dirty is None):
+        return best_clean_tip, best_clean_fit, 0
+    if best_dirty is not None:
+        avoid_hits, neg_fit, tip = best_dirty
+        return tip, -neg_fit, avoid_hits
+    return None, 0.0, 0
 
 
-def rank_gate_faces(obj, curvatures, toward_dir, base_x, other_base_x, max_slope):
+def faces_as_gate_candidates(obj, ranked, avoid_faces=frozenset()):
+    """
+    Turn rank_gate_faces output into find_best_gate_tip candidates
+    [(weight, centre_world, normal_world, face_index), ...]. Better ranked
+    faces (lower score) get a higher weight, so find_best_gate_tip prefers them.
+    """
+    rotation = obj.matrix_world.to_3x3()
+    candidates = []
+    for score, face_index, centre in ranked:
+        if face_index in avoid_faces:
+            continue
+        normal = (rotation @ obj.data.polygons[face_index].normal).normalized()
+        candidates.append((-score, centre, normal, face_index))
+    return candidates
+
+
+def find_clean_gate_tip(
+    obj,
+    toward_dir,
+    base_x,
+    other_base_x,
+    gate_radius,
+    min_fit,
+    max_slope,
+    avoid_faces,
+):
+    """
+    Search the whole side of the part facing toward_dir (painted or not) for a
+    gate tip that stays off avoid_faces. Used when the usual gate 1 spot
+    touches an avoid area.
+
+    Returns (tip, fit, avoid_hits) like find_best_gate_tip.
+    """
+    curvatures = get_face_curvatures(obj)
+    ranked = rank_gate_faces(
+        obj,
+        curvatures,
+        toward_dir.normalized(),
+        base_x,
+        other_base_x,
+        max_slope,
+        avoid_faces=avoid_faces,
+    )
+    candidates = faces_as_gate_candidates(obj, ranked, avoid_faces)
+    debug(f"clean gate search on '{obj.name}': {len(candidates)} allowed faces")
+    return find_best_gate_tip(
+        obj,
+        base_x,
+        candidates,
+        gate_radius,
+        min_fit,
+        max_slope,
+        avoid_faces=avoid_faces,
+    )
+
+
+def rank_gate_faces(
+    obj, curvatures, toward_dir, base_x, other_base_x, max_slope, avoid_faces=frozenset()
+):
     """
     Score every face on obj that could take a gate coming in from one side.
     toward_dir is the direction that side faces (world space).
@@ -1223,6 +1360,9 @@ def rank_gate_faces(obj, curvatures, toward_dir, base_x, other_base_x, max_slope
 
     ranked = []
     for poly in mesh.polygons:
+        if poly.index in avoid_faces:
+            continue
+
         # The face has to point out of this side of the part, as closely as
         # gate_fit_score will demand, or the test would be wasted on it
         normal_world = (rotation @ poly.normal).normalized()
@@ -1294,6 +1434,7 @@ def find_extra_gates(
     min_painted_gap=10.0,
     max_slope=1.0,
     max_tries=120,
+    avoid_faces=frozenset(),
 ):
     """
     Pick up to `count` extra gate tips on a part that already has gate(s) at
@@ -1325,12 +1466,32 @@ def find_extra_gates(
     base_x_near / base_x_far are the X positions where a gate on that side would
     start (just outside the part's edge, in the gap between parts).
 
-    Returns [(tip_world, side), ...] where side = +1 means the gate comes in from
-    the near (injection) side and -1 means it comes in from the far side.
+    Faces in avoid_faces (painted "avoid") are never candidates, and a gate
+    whose end cap would touch one is only used as a last resort, after every
+    clean backup (fewest avoid hits first, then best fit).
+
+    Returns [(tip_world, side, touches_avoid), ...] where side = +1 means the
+    gate comes in from the near (injection) side and -1 means it comes in from
+    the far side, and touches_avoid is True for a last-resort gate.
     """
     taken = list(existing_tips)
     picked = []
     backups = []
+    avoid_backups = []  # (avoid_hits, fit, tip, side) for gates touching avoid
+
+    def keep(tip, side, fit, avoid_hits):
+        """Sort a scored candidate into picked / backups / avoid_backups."""
+        if fit < fallback_fit:
+            return "rejected"
+        if avoid_hits > 0:
+            avoid_backups.append((avoid_hits, fit, tip, side))
+            return "kept as a last resort (touches avoid)"
+        if fit >= min_fit:
+            picked.append((tip, side, False))
+            taken.append(tip)
+            return "accepted"
+        backups.append((fit, tip, side))
+        return "kept as a backup"
 
     debug(
         f"extra gates for '{obj.name}': want {count}, gate spacing {min_gap:.1f} mm "
@@ -1338,7 +1499,7 @@ def find_extra_gates(
     )
 
     # other painted regions (the user told us where they want gates)
-    painted_regions = find_painted_clusters(obj, min_weight)
+    painted_regions = find_painted_clusters(obj, min_weight, avoid_faces)
 
     # Regions with no gate on them go first
     regions_to_try = []
@@ -1368,8 +1529,14 @@ def find_extra_gates(
         if not usable_faces:
             continue
 
-        tip, fit = find_best_gate_tip(
-            obj, base_x_near, usable_faces, gate_radius, min_fit, max_slope
+        tip, fit, avoid_hits = find_best_gate_tip(
+            obj,
+            base_x_near,
+            usable_faces,
+            gate_radius,
+            min_fit,
+            max_slope,
+            avoid_faces=avoid_faces,
         )
         if tip is None:
             debug(
@@ -1377,15 +1544,8 @@ def find_extra_gates(
             )
             continue
 
-        if fit >= min_fit:
-            debug("painted region gate accepted, fit =", round(fit, 2))
-            picked.append((tip, +1))
-            taken.append(tip)
-        elif fit >= fallback_fit:
-            debug("painted region gate kept as a backup, fit =", round(fit, 2))
-            backups.append((fit, tip, +1))
-        else:
-            debug("painted region gate rejected, best fit was only", round(fit, 2))
+        outcome = keep(tip, +1, fit, avoid_hits)
+        debug(f"painted region gate {outcome}, fit = {fit:.2f}")
 
     # unpainted faces, far side first and then the near side
     if len(picked) < count:
@@ -1408,7 +1568,13 @@ def find_extra_gates(
                 break
 
             ranked = rank_gate_faces(
-                obj, curvatures, toward_dir, base_x, other_base_x, max_slope
+                obj,
+                curvatures,
+                toward_dir,
+                base_x,
+                other_base_x,
+                max_slope,
+                avoid_faces=avoid_faces,
             )
 
             tries = 0
@@ -1435,14 +1601,11 @@ def find_extra_gates(
 
                 tries += 1
                 base = Vector((base_x, centre.y, 0.0))
-                fit = gate_fit_score(obj, base, centre, gate_radius)
+                fit, avoid_hits = gate_cap_hits(
+                    obj, base, centre, gate_radius, avoid_faces=avoid_faces
+                )
                 best_fit_seen = max(best_fit_seen, fit)
-
-                if fit >= min_fit:
-                    picked.append((centre, side))
-                    taken.append(centre)
-                elif fit >= fallback_fit:
-                    backups.append((fit, centre, side))
+                keep(centre, side, fit, avoid_hits)
 
             if side < 0:
                 side_name = "far"
@@ -1462,7 +1625,21 @@ def find_extra_gates(
             if is_too_close(tip, taken, min_gap):
                 continue
             debug("using a backup gate, fit =", round(fit, 2))
-            picked.append((tip, side))
+            picked.append((tip, side, False))
+            taken.append(tip)
+
+    # Still short: last resort, gates that touch an avoid area
+    if len(picked) < count and avoid_backups:
+        avoid_backups.sort(key=lambda backup: (backup[0], -backup[1]))
+        for avoid_hits, fit, tip, side in avoid_backups:
+            if len(picked) >= count:
+                break
+            if is_too_close(tip, taken, min_gap):
+                continue
+            debug(
+                f"using a gate that touches avoid ({avoid_hits} ray(s)), fit = {fit:.2f}"
+            )
+            picked.append((tip, side, True))
             taken.append(tip)
 
     debug(f"extra gates for '{obj.name}': placed {len(picked)} of {count}")

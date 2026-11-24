@@ -13,12 +13,19 @@ class SPRUE_PT_PriorityBrush(bpy.types.Panel):
     def draw(self, context):
         layout: bpy.types.UILayout = self.layout
         props = context.scene.prioritybrush_properties
+        avoiding = props.paint_mode == "AVOID"
 
         # Gate priority heatmap (Blender's native Weight Paint tool)
         box = layout.box()
 
+        # Prefer / Avoid toggle (switching while painting swaps the active map)
+        box.row().prop(props, "paint_mode", expand=True)
+
         if context.mode == "PAINT_WEIGHT":
-            box.label(text="Red = high priority | Blue = low", icon="INFO")
+            if avoiding:
+                box.label(text="Painting AVOID | Red = no gates", icon="ERROR")
+            else:
+                box.label(text="Red = high priority | Blue = low", icon="INFO")
             row = box.row()
             row.scale_y = 1.4
             row.operator(
@@ -27,19 +34,36 @@ class SPRUE_PT_PriorityBrush(bpy.types.Panel):
                 text="Finish painting",
             )
         else:
-            box.label(text="Brush areas that should get gates", icon="INFO")
-            row = box.row()
-            row.operator(
+            if avoiding:
+                box.label(text="Brush areas gates must avoid", icon="INFO")
+                paint_text = "Paint avoid areas"
+            else:
+                box.label(text="Brush areas that should get gates", icon="INFO")
+                paint_text = "Paint gate priority"
+            box.operator(
                 operators.SPRUE_OT_StartPriorityPaint.bl_idname,
                 icon="BRUSH_DATA",
-                text="Paint gate priority",
+                text=paint_text,
             )
+
             if props.last_priority_painted > 0:
-                box.label(
+                row = box.row()
+                row.label(
                     text=f"{props.last_priority_painted} vertex(es) marked priority"
                 )
-                box.operator(
+                op = row.operator(
                     operators.SPRUE_OT_ClearPriorityPaint.bl_idname,
                     icon="TRASH",
-                    text="Clear priority map",
+                    text="",
                 )
+                op.target = "PRIORITY"
+
+            if props.last_avoid_painted > 0:
+                row = box.row()
+                row.label(text=f"{props.last_avoid_painted} vertex(es) marked avoid")
+                op = row.operator(
+                    operators.SPRUE_OT_ClearPriorityPaint.bl_idname,
+                    icon="TRASH",
+                    text="",
+                )
+                op.target = "AVOID"

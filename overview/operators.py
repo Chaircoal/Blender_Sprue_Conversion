@@ -41,9 +41,10 @@ class SPRUE_OT_ClearAll(bpy.types.Operator):
                     del obj[key]
             if "SprueCurvature" in obj.data.attributes:
                 obj.data.attributes.remove(obj.data.attributes["SprueCurvature"])
-            priority_vg = obj.vertex_groups.get(utils.PRIORITY_VG_NAME)
-            if priority_vg is not None:
-                obj.vertex_groups.remove(priority_vg)
+            for vg_name in (utils.PRIORITY_VG_NAME, utils.AVOID_VG_NAME):
+                vg = obj.vertex_groups.get(vg_name)
+                if vg is not None:
+                    obj.vertex_groups.remove(vg)
 
         # Remove everything the sprue build generated
         removed = 0
@@ -61,7 +62,9 @@ class SPRUE_OT_ClearAll(bpy.types.Operator):
         settings = context.scene.dfm_properties
         settings.last_island_count = 0
         settings.last_candidate_count = 0
-        settings.last_priority_painted = 0
+        brush_settings = context.scene.prioritybrush_properties
+        brush_settings.last_priority_painted = 0
+        brush_settings.last_avoid_painted = 0
 
         self.report(
             {"INFO"},
