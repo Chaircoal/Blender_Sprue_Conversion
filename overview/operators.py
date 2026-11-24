@@ -4,9 +4,9 @@ import bpy
 
 from ..overview.utils import show_loading_spinner
 from ..priority_brush import utils
-from ..sprue_gen import utils as sprue_utils
+from ..sprue_gen.utils.layout_utils import GENERATED_NAME_PREFIXES
 
-GENERATED_PREFIXES = tuple(sprue_utils.GENERATED_NAME_PREFIXES)
+GENERATED_PREFIXES = tuple(GENERATED_NAME_PREFIXES)
 
 
 class SPRUE_OT_ClearAll(bpy.types.Operator):

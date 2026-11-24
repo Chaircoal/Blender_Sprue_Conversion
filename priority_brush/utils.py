@@ -1,3 +1,7 @@
+import bmesh
+import numpy as np
+from mathutils import Vector
+
 #  GATE-PRIORITY PAINTING (weight paint based)
 # Users brush values on with Blender's built-in Weight Paint tool.
 # We just manage the vertex groups and read the weights back out.
@@ -114,3 +118,203 @@ def get_avoid_faces(obj):
 def count_painted(values, threshold=0.001):
     """How many vertices in values are painted above threshold."""
     return sum(1 for v in values if v > threshold)
+
+
+#  READING PAINT FOR GATE PLACEMENT
+# Used by sprue_gen to find where the user wants gates. Faces painted "avoid"
+# are always left out: avoid beats priority.
+
+
+def get_weighted_vertices_local(obj, min_weight=0.02):
+    """
+    Return [(local_position: Vector, weight: float), ...] for every vertex
+    whose painted gate-priority weight exceeds min_weight. Local (mesh) space,
+    independent of the object's current transform. Empty list if nothing painted.
+    """
+    weights = get_effective_priority_values(obj)
+    if not weights:
+        return []
+    pts = []
+    for v in obj.data.vertices:
+        if v.index < len(weights):
+            w = weights[v.index]
+        else:
+            w = 0.0
+
+        if w > min_weight:
+            pts.append((v.co.copy(), w))
+    return pts
+
+
+#  SPRUE FRAME GENERATION
+def get_face_weights(obj, weights, min_weight, avoid_faces=frozenset()):
+    """
+    Average painted weight of every face that is painted above min_weight.
+    Faces in avoid_faces (painted "avoid") are left out: avoid beats priority.
+    Returns {face_index: average_weight}.
+    """
+    face_weights = {}
+    for poly in obj.data.polygons:
+        if poly.index in avoid_faces:
+            continue
+        vertex_weights = []
+        for vertex_index in poly.vertices:
+            if vertex_index < len(weights):
+                vertex_weights.append(weights[vertex_index])
+
+        if not vertex_weights:
+            continue
+
+        average = sum(vertex_weights) / len(vertex_weights)
+        if average > min_weight:
+            face_weights[poly.index] = average
+
+    return face_weights
+
+
+def get_painted_normal(obj, min_weight):
+    """
+    The direction the painted area faces, in the object's local space: the
+    average of the painted faces' normals, weighted by paint strength and face area.
+    Returns None if nothing is painted, or if the painted faces point so many
+    different ways (for example paint on opposite sides of the part) that an
+    average would be meaningless.
+    """
+    weights = get_effective_priority_values(obj)
+    if not weights:
+        return None
+
+    face_weights = get_face_weights(obj, weights, min_weight)
+    if not face_weights:
+        return None
+
+    total_normal = Vector((0.0, 0.0, 0.0))
+    total_strength = 0.0
+    for face_index, weight in face_weights.items():
+        poly = obj.data.polygons[face_index]
+        strength = weight * poly.area
+        total_normal = total_normal + poly.normal * strength
+        total_strength += strength
+
+    if total_strength < 1e-9:
+        return None
+
+    # 1.0 means every painted face points the same way, near 0 means they cancel out
+    agreement = total_normal.length / total_strength
+    if agreement < 0.3:
+        return None
+
+    return total_normal.normalized()
+
+
+def get_painted_faces(obj, min_weight, avoid_faces=frozenset()):
+    """
+    Every painted face of obj as (weight, face_centre_world, face_normal_world),
+    strongest first, leaving out faces in avoid_faces. World space, so the part must already be placed and
+    context.view_layer.update() called so obj.matrix_world is current.
+    """
+    weights = get_effective_priority_values(obj)
+    if not weights:
+        return []
+
+    face_weights = get_face_weights(obj, weights, min_weight, avoid_faces)
+    matrix = obj.matrix_world
+    normal_matrix = matrix.to_3x3().inverted_safe().transposed()
+
+    painted_faces = []
+    for face_index, weight in face_weights.items():
+        poly = obj.data.polygons[face_index]
+        centre_world = matrix @ poly.center
+        normal_world = (normal_matrix @ poly.normal).normalized()
+        painted_faces.append((weight, centre_world, normal_world))
+
+    painted_faces.sort(key=lambda face: face[0], reverse=True)
+    return painted_faces
+
+
+def find_painted_clusters(obj, min_weight=0.05, avoid_faces=frozenset()):
+    """
+    Group the painted faces (minus any in avoid_faces) into connected regions (a flood-fill over shared
+    edges), so separate paint blobs on the same part stay separate.
+
+    Returns a list of regions, strongest first. Each region is a list of
+    (weight, face_centre_world, face_normal_world), strongest face first. The list is empty if
+    nothing was painted above min_weight.
+    World space, so the part must already be placed and
+    context.view_layer.update() called so obj.matrix_world is current.
+    """
+    weights = get_effective_priority_values(obj)
+    if not weights or max(weights, default=0.0) <= min_weight:
+        return []
+
+    face_weights = get_face_weights(obj, weights, min_weight, avoid_faces)
+    if not face_weights:
+        return []
+
+    mesh = obj.data
+    matrix = obj.matrix_world
+    normal_matrix = matrix.to_3x3().inverted_safe().transposed()
+
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    bm.faces.ensure_lookup_table()
+
+    qualifying = set(face_weights.keys())
+    visited = set()
+    clusters = []
+
+    for start in qualifying:
+        if start in visited:
+            continue
+        stack = [start]
+        cluster = set()
+        while stack:
+            face_index = stack.pop()
+            if face_index in visited or face_index not in qualifying:
+                continue
+            visited.add(face_index)
+            cluster.add(face_index)
+            for edge in bm.faces[face_index].edges:
+                for linked in edge.link_faces:
+                    if linked.index in qualifying and linked.index not in visited:
+                        stack.append(linked.index)
+        clusters.append(cluster)
+
+    bm.free()
+
+    regions = []
+    for cluster in clusters:
+        region = []
+        for face_index in cluster:
+            poly = mesh.polygons[face_index]
+            centre_world = matrix @ poly.center
+            normal_world = (normal_matrix @ poly.normal).normalized()
+            region.append((face_weights[face_index], centre_world, normal_world))
+        region.sort(key=lambda face: face[0], reverse=True)
+        regions.append(region)
+
+    # Region with the strongest paint first
+    regions.sort(key=lambda region: region[0][0], reverse=True)
+    return regions
+
+
+def get_painted_face_normals(obj, min_weight, avoid_faces=frozenset()):
+    """
+    Normals (local space, as an (N, 3) array) of every painted face, and how
+    much each one counts (paint weight times face area, as an (N,) array).
+    """
+    weights = get_effective_priority_values(obj)
+    if not weights:
+        return np.zeros((0, 3)), np.zeros(0)
+
+    face_weights = get_face_weights(obj, weights, min_weight, avoid_faces)
+    normals = []
+    strengths = []
+    for face_index, weight in face_weights.items():
+        poly = obj.data.polygons[face_index]
+        normals.append(poly.normal[:])
+        strengths.append(weight * poly.area)
+
+    if not normals:
+        return np.zeros((0, 3)), np.zeros(0)
+    return np.array(normals), np.array(strengths)
