@@ -7,76 +7,29 @@ import math
 from dataclasses import dataclass
 
 import bmesh
-import bpy
 from mathutils import Vector
 
 from ... import mesh_utils
 from ...priority_brush.utils import find_painted_clusters, get_painted_faces
 from .common_utils import GATE_MAX_FACING_ANGLE_DEG, debug
+from .runners_utils import add_runner_bar
 
 
 def add_gate_cylinder(collection, base_point, tip_point, diameter, name, embed=0.0):
     """
-    Build a cylinder stub precisely from base_point to tip_point using bmesh,
-    placing all vertices at exact world positions so no rotation transform is needed.
-    base_point lives on the frame inner face; tip_point lives on the piece surface.
+    Build an 8-sided cylinder stub from base_point to tip_point (world space)
+    and link it into collection as a new object.
+    base_point lives in the gap beside the part; tip_point lives on the part's surface.
     embed pushes the tip this many mm further along the gate, so the end of the
     gate sinks slightly into the part instead of only touching its surface.
     Returns the new object, or None if the two points are too close.
     """
-
     direction = tip_point - base_point
-    length = direction.length
-    if length < 0.001:
+    if direction.length < 0.001:
         return None
 
-    dir_norm = direction.normalized()
-    tip_point = tip_point + dir_norm * embed
-
-    # Build a pair of axes perpendicular to dir_norm so we can fan out the ring of verts
-    if abs(dir_norm.x) < 0.9:
-        arbitrary = Vector((1.0, 0.0, 0.0))
-    else:
-        arbitrary = Vector((0.0, 1.0, 0.0))
-
-    perp1 = dir_norm.cross(arbitrary).normalized()
-    perp2 = dir_norm.cross(perp1).normalized()
-
-    radius = diameter / 2.0
-    segments = 8
-
-    bm = bmesh.new()
-    base_verts = []
-    tip_verts = []
-
-    for i in range(segments):
-        angle = 2.0 * math.pi * i / segments
-        offset = perp1 * (radius * math.cos(angle)) + perp2 * (radius * math.sin(angle))
-        base_verts.append(bm.verts.new(base_point + offset))
-        tip_verts.append(bm.verts.new(tip_point + offset))
-
-    # Side faces (winding so normals face outward)
-    for i in range(segments):
-        ni = (i + 1) % segments
-        bm.faces.new([base_verts[i], base_verts[ni], tip_verts[ni], tip_verts[i]])
-
-    # End caps
-    bm.faces.new(list(reversed(base_verts)))
-    bm.faces.new(tip_verts)
-
-    bm.normal_update()
-
-    mesh = bpy.data.meshes.new(name + "_mesh")
-    bm.to_mesh(mesh)
-    bm.free()
-    mesh.update()
-
-    # Object at world origin — all verts are already in world space
-    gate_obj = bpy.data.objects.new(name, mesh)
-    gate_obj.location = (0.0, 0.0, 0.0)
-    collection.objects.link(gate_obj)
-
-    return gate_obj
+    tip_point = tip_point + direction.normalized() * embed
+    return add_runner_bar(collection, base_point, tip_point, diameter, name, segments=8)
 
 
 #  GATE FIT
@@ -93,21 +46,6 @@ def faces_gate(normal, gate_direction, max_angle_deg=GATE_MAX_FACING_ANGLE_DEG):
     max_angle_deg. Both vectors must be in the same space.
     """
     return -normal.dot(gate_direction) >= math.cos(math.radians(max_angle_deg))
-
-
-def gate_fit_score(
-    obj, base, tip, radius, depth_tolerance=0.5, max_angle_deg=GATE_MAX_FACING_ANGLE_DEG
-):
-    """How much of the gate's end cap sits on the part (see gate_cap_hits)."""
-    fit, _avoid_hits = gate_cap_hits(
-        obj,
-        base,
-        tip,
-        radius,
-        depth_tolerance=depth_tolerance,
-        max_angle_deg=max_angle_deg,
-    )
-    return fit
 
 
 def gate_cap_hits(
@@ -147,7 +85,7 @@ def gate_cap_hits(
     gate_vector = tip - base
     gate_length = gate_vector.length
     if gate_length < 1e-6:
-        return 0.0
+        return 0.0, 0
     direction = gate_vector.normalized()
 
     # Two directions at right angles to the gate, used to place the rim samples
@@ -216,8 +154,8 @@ def find_best_gate_tip(
     """
     Look through the painted faces for the best place to land a gate.
     painted_faces is [(weight, centre_world, normal_world), ...] from
-    get_painted_faces / find_painted_clusters. Each entry may carry a 4th item,
-    the face index, so faces painted "avoid" (in avoid_faces) can be skipped.
+    get_painted_faces / find_painted_clusters (or ranked faces in that shape),
+    with faces painted "avoid" already left out.
     base_x is where the gate starts (the gap just outside the part's edge).
 
     A candidate is only considered if the gate to it wouldn't be steeper than
@@ -235,13 +173,11 @@ def find_best_gate_tip(
     so the part still gets a gate (its low fit gets reported as a warning).
 
     Returns (tip, fit, avoid_hits): the tip is a world Vector, fit is its
-    gate_fit_score and avoid_hits how many sample rays hit an avoid face.
+    fit from gate_cap_hits and avoid_hits how many sample rays hit an avoid face.
     Returns (None, 0.0, 0) if there was nothing to test.
     """
     # Painted areas can have thousands of faces, so test an evenly spread sample
-    candidates = [
-        face for face in painted_faces if len(face) < 4 or face[3] not in avoid_faces
-    ]
+    candidates = painted_faces
     if len(candidates) > max_candidates:
         step = len(candidates) // max_candidates
         candidates = candidates[::step]
@@ -264,8 +200,7 @@ def find_best_gate_tip(
         elif best_dirty is None or (avoid_hits, -fit) < best_dirty[:2]:
             best_dirty = (avoid_hits, -fit, centre)
 
-    for candidate in candidates:
-        weight, centre, normal = candidate[:3]
+    for weight, centre, normal in candidates:
         base = Vector((base_x, centre.y, 0.0))
 
         # Gates start at Z = 0, so a tip far above or below is a steep gate
@@ -325,22 +260,6 @@ def find_best_gate_tip(
     return None, 0.0, 0
 
 
-def faces_as_gate_candidates(obj, ranked, avoid_faces=frozenset()):
-    """
-    Turn rank_gate_faces output into find_best_gate_tip candidates
-    [(weight, centre_world, normal_world, face_index), ...]. Better ranked
-    faces (lower score) get a higher weight, so find_best_gate_tip prefers them.
-    """
-    rotation = obj.matrix_world.to_3x3()
-    candidates = []
-    for score, face_index, centre in ranked:
-        if face_index in avoid_faces:
-            continue
-        normal = (rotation @ obj.data.polygons[face_index].normal).normalized()
-        candidates.append((-score, centre, normal, face_index))
-    return candidates
-
-
 def find_clean_gate_tip(
     obj,
     toward_dir,
@@ -368,7 +287,8 @@ def find_clean_gate_tip(
         max_slope,
         avoid_faces=avoid_faces,
     )
-    candidates = faces_as_gate_candidates(obj, ranked, avoid_faces)
+    # Better ranked faces (lower score) get a higher weight, so they are preferred
+    candidates = [(-score, centre, normal) for score, _index, centre, normal in ranked]
     debug(f"clean gate search on '{obj.name}': {len(candidates)} allowed faces")
     return find_best_gate_tip(
         obj,
@@ -396,28 +316,22 @@ def rank_gate_faces(
     base_x is where gates on this side start, other_base_x is where gates on
     the opposite side start.
 
-    Returns a list of (score, face_index, face_centre_world), best first.
-    A LOWER score is better.
+    Returns a list of (score, face_index, face_centre_world, face_normal_world),
+    best first. A LOWER score is better.
     """
-    mesh = obj.data
-    matrix = obj.matrix_world
-    rotation = matrix.to_3x3()
     side_to_side = base_x - other_base_x
     min_alignment = math.cos(math.radians(GATE_MAX_FACING_ANGLE_DEG))
 
     ranked = []
-    for poly in mesh.polygons:
+    for poly, centre_world, normal_world in mesh_utils.faces_world(obj):
         if poly.index in avoid_faces:
             continue
 
         # The face has to point out of this side of the part, as closely as
-        # gate_fit_score will demand, or the test would be wasted on it
-        normal_world = (rotation @ poly.normal).normalized()
+        # gate_cap_hits will demand, or the test would be wasted on it
         alignment = normal_world.dot(toward_dir)
         if alignment < min_alignment:
             continue
-
-        centre_world = matrix @ poly.center
 
         # Gates are straight lines from the base (Z = 0) to the face centre
         # Skip faces that would need a gate steeper than max_slope
@@ -446,7 +360,7 @@ def rank_gate_faces(
             - (0.45 * depth)
             + (0.20 * slope / max_slope)
         )
-        ranked.append((score, poly.index, centre_world))
+        ranked.append((score, poly.index, centre_world, normal_world))
 
     # Sorts by score first (face_index is unique, so ties never reach the Vector)
     ranked.sort()
@@ -515,7 +429,7 @@ def find_extra_gates(
       2. Unpainted faces on the FAR side of the part (facing away from near_dir).
       3. If the far side has nothing usable, the same search on the near side.
 
-    Every candidate is scored with gate_fit_score for a gate of radius gate_radius
+    Every candidate is scored with gate_cap_hits for a gate of radius gate_radius
     (which also checks the path to it is clear):
       - fit >= min_fit      -> used straight away
       - fit >= fallback_fit -> kept as a backup, only used if there would
@@ -542,8 +456,9 @@ def find_extra_gates(
     """
     taken = list(existing_tips)
     picked = []
-    backups = []
-    avoid_backups = []  # (avoid_hits, fit, tip, side) for gates touching avoid
+    # (avoid_hits, fit, tip, side) for gates that didn't make the cut straight away
+    backups = []  # clean, but fit below min_fit
+    avoid_backups = []  # touching avoid
 
     def keep(tip, side, fit, avoid_hits):
         """Sort a scored candidate into picked / backups / avoid_backups."""
@@ -556,7 +471,7 @@ def find_extra_gates(
             picked.append((tip, side, False))
             taken.append(tip)
             return "accepted"
-        backups.append((fit, tip, side))
+        backups.append((0, fit, tip, side))
         return "kept as a backup"
 
     debug(
@@ -646,7 +561,7 @@ def find_extra_gates(
             tries = 0
             best_fit_seen = 0.0
             tested_patches = set()
-            for _score, _poly_index, centre in ranked:
+            for _score, _poly_index, centre, _normal in ranked:
                 if len(picked) >= count:
                     break
                 if tries >= max_tries:
@@ -682,31 +597,24 @@ def find_extra_gates(
                 f"{tries} patches tested, best fit = {best_fit_seen:.2f}"
             )
 
-    # if not enough perfect gates, use the best of the backups
-    if len(picked) < count and backups:
-        backups.sort(key=lambda backup: backup[0], reverse=True)
-        for fit, tip, side in backups:
-            if len(picked) >= count:
-                break
-            if is_too_close(tip, taken, min_gap):
-                continue
-            debug("using a backup gate, fit =", round(fit, 2))
-            picked.append((tip, side, False))
-            taken.append(tip)
-
-    # Still short: last resort, gates that touch an avoid area
-    if len(picked) < count and avoid_backups:
-        avoid_backups.sort(key=lambda backup: (backup[0], -backup[1]))
-        for avoid_hits, fit, tip, side in avoid_backups:
-            if len(picked) >= count:
-                break
-            if is_too_close(tip, taken, min_gap):
-                continue
+    # If not enough perfect gates, use the best of the backups (best fit
+    # first), and only then, as a last resort, gates that touch an avoid
+    # area (fewest avoid hits first, then best fit)
+    backups.sort(key=lambda backup: backup[1], reverse=True)
+    avoid_backups.sort(key=lambda backup: (backup[0], -backup[1]))
+    for avoid_hits, fit, tip, side in backups + avoid_backups:
+        if len(picked) >= count:
+            break
+        if is_too_close(tip, taken, min_gap):
+            continue
+        if avoid_hits:
             debug(
                 f"using a gate that touches avoid ({avoid_hits} ray(s)), fit = {fit:.2f}"
             )
-            picked.append((tip, side, True))
-            taken.append(tip)
+        else:
+            debug("using a backup gate, fit =", round(fit, 2))
+        picked.append((tip, side, avoid_hits > 0))
+        taken.append(tip)
 
     debug(f"extra gates for '{obj.name}': placed {len(picked)} of {count}")
     return picked
@@ -774,14 +682,13 @@ def add_first_gate(context, placed, avoid_faces, config):
 
     gate_base_x = placed.near_edge_x + face_dir.x * config.gate_length
 
-    # This point is the average of every painted vertex. It isn't guaranteed to
-    # be on the surface (with two paint blobs it lands between them, inside the part)
-    gate_tip = placed.painted_point + part_obj.location
-
+    # gate_fit: how much of the gate's end actually sits on the part
+    # avoid_hits: whether it lands on (or runs into) an avoid-painted area
+    gate_tip = None
     if placed.has_priority:
         # Look through the painted faces for a spot where the gate really sits flat
         painted_faces = get_painted_faces(part_obj, config.min_weight, avoid_faces)
-        better_tip, _best_fit, _avoid_hits = find_best_gate_tip(
+        gate_tip, gate_fit, avoid_hits = find_best_gate_tip(
             part_obj,
             gate_base_x,
             painted_faces,
@@ -790,16 +697,20 @@ def add_first_gate(context, placed, avoid_faces, config):
             config.max_gate_slope,
             avoid_faces=avoid_faces,
         )
-        if better_tip is not None:
-            gate_tip = better_tip
+
+    if gate_tip is None:
+        # Fall back to the average of every painted vertex. It isn't guaranteed to
+        # be on the surface (with two paint blobs it lands between them, inside the part)
+        gate_tip = placed.painted_point + part_obj.location
+        gate_fit, avoid_hits = gate_cap_hits(
+            part_obj,
+            Vector((gate_base_x, gate_tip.y, 0.0)),
+            gate_tip,
+            gate_radius,
+            avoid_faces,
+        )
 
     gate_base = Vector((gate_base_x, gate_tip.y, 0.0))
-
-    # How much of the gate's end actually sits on the part, and
-    # whether it lands on (or runs into) an avoid-painted area
-    gate_fit, avoid_hits = gate_cap_hits(
-        part_obj, gate_base, gate_tip, gate_radius, avoid_faces
-    )
 
     far_base_x = placed.far_edge_x - face_dir.x * config.gate_length
 

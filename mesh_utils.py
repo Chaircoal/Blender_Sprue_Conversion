@@ -28,6 +28,19 @@ def bmesh_to_object(name, bm):
     return obj
 
 
+def faces_world(obj, polygons=None):
+    """
+    Yield (poly, centre_world, normal_world) for each of obj's polygons (every
+    polygon by default). obj.matrix_world must be current.
+    """
+    matrix = obj.matrix_world
+    normal_matrix = matrix.to_3x3().inverted_safe().transposed()
+    if polygons is None:
+        polygons = obj.data.polygons
+    for poly in polygons:
+        yield poly, matrix @ poly.center, (normal_matrix @ poly.normal).normalized()
+
+
 def merge_objects(
     target_obj: bpy.types.Object,
     objs_to_merge: list[bpy.types.Object],

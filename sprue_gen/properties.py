@@ -46,30 +46,6 @@ class SprueGenProperties(PropertyGroup):
         max=30.0,
         step=50,
     )
-    piece_wall_padding: FloatProperty(
-        name="Piece wall padding",
-        description="Gap between a piece and its own individual runner wall ring (Blender units)",
-        default=0.15,
-        min=0.02,
-        max=2.0,
-        step=1,
-    )
-    piece_wall_width: FloatProperty(
-        name="Piece wall width",
-        description="Width (thickness in XY) of each piece's individual runner wall ring",
-        default=0.15,
-        min=0.02,
-        max=1.0,
-        step=1,
-    )
-    piece_wall_height: FloatProperty(
-        name="Piece wall height",
-        description="Height (Z thickness) of each piece's individual runner wall ring",
-        default=0.15,
-        min=0.02,
-        max=1.0,
-        step=1,
-    )
     gate_priority_min_weight: FloatProperty(
         name="Gate priority threshold",
         description="Minimum painted weight for a vertex to count as a preferred gate location",

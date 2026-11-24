@@ -14,12 +14,8 @@ import bpy
 import numpy as np
 from mathutils import Quaternion, Vector
 
-from ... import mesh_utils
-from ...priority_brush.utils import (
-    get_painted_face_normals,
-    get_painted_normal,
-    get_weighted_vertices_local,
-)
+from ...priority_brush.utils import get_painted_face_normals, painted_centroid_local
+from . import common_utils
 from .common_utils import GATE_MAX_FACING_ANGLE_DEG, debug
 
 
@@ -110,159 +106,6 @@ QUAD_SIGNS = {
 # for the largest flat patch on the part's sides instead (find_flat_gate_region).
 
 
-def fit_weighted_plane(points_weights):
-    """
-    Weighted least-squares plane fit through [(Vector, weight), ...] (needs >= 2 points).
-
-    Returns a dict:
-      'centroid'   - weighted centroid (Vector)
-      'normal'     - best-fit plane normal (Vector), meaningful when not degenerate
-      'line_direction'    - the direction the points mostly spread along
-      'valid_normal_axes' - (Vector, Vector) at right angles to line_direction.
-                            When the points are (near) collinear, any direction in
-                            the circle these two span is a valid plane normal
-      'degenerate' - True if the points are (near) collinear (a thin strip), so
-                     'normal' is only one of many valid choices and the caller
-                     has to pick one itself
-    """
-    pts = np.array([[p.x, p.y, p.z] for p, w in points_weights])
-    wts = np.array([w for p, w in points_weights])
-    wsum = wts.sum()
-    centroid = (pts * wts[:, None]).sum(axis=0) / wsum
-
-    diff = pts - centroid
-    cov = (diff * wts[:, None]).T @ diff / wsum
-
-    eigvals, eigvecs = np.linalg.eigh(cov)  # ascending order
-    normal = Vector(eigvecs[:, 0]).normalized()
-    axis_b = Vector(eigvecs[:, 1]).normalized()
-    axis_c = Vector(eigvecs[:, 2]).normalized()
-
-    spread = max(eigvals[2], 1e-9)
-    degenerate = (eigvals[1] / spread) < 0.05
-
-    return {
-        "centroid": Vector(centroid),
-        "normal": normal,
-        "line_direction": axis_c,
-        "valid_normal_axes": (normal, axis_b),
-        "degenerate": degenerate,
-    }
-
-
-def face_area_normal_tensor(bm):
-    """
-    Area-weighted normal structure tensor M = sum(area_f * outer(n_f, n_f)) over
-    every face of bm (local mesh space). The eigenvector of M with the LARGEST
-    eigenvalue is the axis that, if made vertical, leaves the least surface area
-    vertical (i.e. the object's flattest resting axis).
-    """
-    bm.faces.ensure_lookup_table()
-    M = np.zeros((3, 3))
-    for f in bm.faces:
-        area = f.calc_area()
-        if area <= 1e-9:
-            continue
-        n = f.normal.normalized()
-        nv = np.array([n.x, n.y, n.z])
-        M += area * np.outer(nv, nv)
-    return M
-
-
-def best_flat_axis(M):
-    """Axis (Vector) minimising vertical surface area, given a structure tensor M."""
-    eigvals, eigvecs = np.linalg.eigh(M)
-    return Vector(eigvecs[:, -1]).normalized()
-
-
-def best_axis_in_plane(M, axis_b, axis_c, samples=36):
-    """
-    Among the circle of unit vectors spanned by axis_b/axis_c (the directions a
-    degenerate plane-fit's normal could validly be), pick the one minimising
-    vertical surface area (maximising axis^T M axis).
-    """
-    best_axis, best_score = axis_b, None
-    for i in range(samples):
-        theta = math.pi * i / samples  # 0..180 deg; axis and -axis are equivalent here
-        candidate = (axis_b * math.cos(theta) + axis_c * math.sin(theta)).normalized()
-        cv = np.array([candidate.x, candidate.y, candidate.z])
-        score = float(cv @ M @ cv)
-        if best_score is None or score > best_score:
-            best_score, best_axis = score, candidate
-    return best_axis
-
-
-def axis_for_line_shaped_paint(obj, M, fit, min_weight):
-    """
-    Paint that is a thin strip (or several strips in a row) doesn't define a
-    plane: a gate could come from any direction around the strip. So instead of
-    guessing, use the direction the painted faces really face, which puts the
-    gate on the surface the user painted.
-
-    A gate can't point along the strip, so that part of the direction is removed.
-    If the painted faces don't agree on a direction, fall back to the direction
-    (around the strip) that leaves the least vertical surface area.
-    """
-    line_direction = fit["line_direction"]
-    normal_a, normal_b = fit["valid_normal_axes"]
-
-    painted_normal = get_painted_normal(obj, min_weight)
-    if painted_normal is not None:
-        along_strip = painted_normal.dot(line_direction)
-        across_strip = painted_normal - line_direction * along_strip
-        if across_strip.length > 0.2:
-            debug(
-                "paint is a thin strip: gate axis taken from the painted faces' normal"
-            )
-            return across_strip.normalized()
-
-    debug("paint is a thin strip and its faces disagree: gate axis chosen by flatness")
-    return best_axis_in_plane(M, normal_a, normal_b)
-
-
-def compute_gate_plane_axis(obj, bm, min_weight=0.02):
-    """
-    Decide which local-space axis of obj the painted gate-priority area faces.
-    orient_part uses the plane point and has_priority (the axis is no longer
-    used to orient the part, which lies flat first).
-      1. the painted vertices are fitted with a plane, and the plane's normal is the axis
-      2. if the paint is a thin strip the plane is ambiguous, so the direction the
-         painted faces actually face is used (axis_for_line_shaped_paint)
-
-    Returns (axis, plane_point_local, has_priority):
-      axis             - unit Vector (local space) the gate area faces
-      plane_point_local- local-space point where the gate should touch the part
-      has_priority      - False if nothing was painted (axis then just minimises
-                           vertical surface area for the whole piece, no gate constraint)
-    """
-    weighted_pts = get_weighted_vertices_local(obj, min_weight=min_weight)
-    M = face_area_normal_tensor(bm)
-    has_priority = len(weighted_pts) > 0
-
-    if len(weighted_pts) == 0:
-        axis = best_flat_axis(M)
-        centroid = Vector((0.0, 0.0, 0.0))
-        if obj.data.vertices:
-            centroid = sum((v.co for v in obj.data.vertices), Vector()) / len(
-                obj.data.vertices
-            )
-        return axis, centroid, has_priority
-
-    if len(weighted_pts) == 1:
-        # A single point can't define a plane -- orientation is fully free, so
-        # just minimise vertical area, but still bring that one point to Z=0.
-        axis = best_flat_axis(M)
-        return axis, weighted_pts[0][0].copy(), has_priority
-
-    fit = fit_weighted_plane(weighted_pts)
-    if fit["degenerate"]:
-        axis = axis_for_line_shaped_paint(obj, M, fit, min_weight)
-    else:
-        axis = fit["normal"]
-
-    return axis, fit["centroid"], has_priority
-
-
 def orient_part(context, obj, min_weight, face_dir, avoid_faces=frozenset()):
     """
     Lay the part flat (its thinnest direction along Z), then turn it around Z
@@ -288,26 +131,23 @@ def orient_part(context, obj, min_weight, face_dir, avoid_faces=frozenset()):
 
     bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
 
-    # Read the heatmap
-    bm = mesh_utils.get_bmesh(obj)
-    _axis, plane_point, has_priority = compute_gate_plane_axis(
-        obj, bm, min_weight=min_weight
-    )
-
     thin_axis, thickness = find_thinnest_axis(obj)
 
+    # Where the painted area is, and which ways its faces point
+    plane_point = painted_centroid_local(obj, min_weight)
+    has_priority = plane_point is not None
     if has_priority:
         normals, strengths = get_painted_face_normals(obj, min_weight, avoid_faces)
     else:
         # Nothing painted: aim the largest flat patch on the part's sides
+        bm = bmesh.new()
+        bm.from_mesh(obj.data)
         axis, plane_point = find_flat_gate_region(
             bm, up_axis=thin_axis, avoid_faces=avoid_faces
         )
+        bm.free()
         normals = np.array([[axis.x, axis.y, axis.z]])
         strengths = np.array([1.0])
-
-    if obj.mode != "EDIT":
-        bm.free()
 
     z_axis = Vector((0.0, 0.0, 1.0))
     target = face_dir.normalized()
@@ -341,11 +181,12 @@ def orient_part(context, obj, min_weight, face_dir, avoid_faces=frozenset()):
     obj.rotation_quaternion = rotation
     bpy.ops.object.transform_apply(location=False, rotation=True, scale=False)
 
-    mn, mx = local_bounds(obj)
-    debug(
-        f"part '{obj.name}': thinnest width {thickness:.2f}, "
-        f"Z extent after {mx.z - mn.z:.2f}, gate facing score {best_score:.3f}"
-    )
+    if common_utils.DEBUG:
+        mn, mx = local_bounds(obj)
+        debug(
+            f"part '{obj.name}': thinnest width {thickness:.2f}, "
+            f"Z extent after {mx.z - mn.z:.2f}, gate facing score {best_score:.3f}"
+        )
 
     # Track where the painted spot ended up, so the layout can put it at Z=0
     painted_point = rotation @ plane_point

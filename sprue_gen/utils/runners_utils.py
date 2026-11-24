@@ -174,28 +174,17 @@ def add_trunks(collection, outer, config):
     from frame bar to frame bar. outer is the frame's centre-line Bounds.
     Returns the new objects.
     """
+    ends = [
+        (Vector((0.0, outer.y_min, 0.0)), Vector((0.0, outer.y_max, 0.0)), "y"),
+        (Vector((outer.x_min, 0.0, 0.0)), Vector((outer.x_max, 0.0, 0.0)), "x"),
+    ]
     trunks = []
-
-    y_trunk = add_runner_bar(
-        collection,
-        Vector((0.0, outer.y_min, 0.0)),
-        Vector((0.0, outer.y_max, 0.0)),
-        config.runner_diameter,
-        "_runner_trunk_y",
-    )
-    if y_trunk:
-        trunks.append(y_trunk)
-
-    x_trunk = add_runner_bar(
-        collection,
-        Vector((outer.x_min, 0.0, 0.0)),
-        Vector((outer.x_max, 0.0, 0.0)),
-        config.runner_diameter,
-        "_runner_trunk_x",
-    )
-    if x_trunk:
-        trunks.append(x_trunk)
-
+    for start, end, axis in ends:
+        trunk = add_runner_bar(
+            collection, start, end, config.runner_diameter, f"_runner_trunk_{axis}"
+        )
+        if trunk:
+            trunks.append(trunk)
     return trunks
 
 
@@ -260,20 +249,18 @@ def add_feeders(collection, feeders_needed, outer, placed_bounds, config):
     """
     runner_diameter = config.runner_diameter
 
-    # Two gates can share one feeder (a part's far gate and the next part's
-    # near gate sit in the same gap), so only keep one job per X position
-    # and side, otherwise we would build two bars on top of each other
-    unique_feeder_jobs = []
+    feeders = []
     seen_feeders = set()
     for gate_base, side_y in feeders_needed:
+        # Two gates can share one feeder (a part's far gate and the next part's
+        # near gate sit in the same gap), so only keep one job per X position
+        # and side, otherwise we would build two bars on top of each other
         key = (round(gate_base.x, 2), side_y)
         if key in seen_feeders:
             continue
         seen_feeders.add(key)
-        unique_feeder_jobs.append((gate_base, side_y))
+        feeder_num = len(seen_feeders) - 1
 
-    feeders = []
-    for feeder_num, (gate_base, side_y) in enumerate(unique_feeder_jobs):
         feeder_x = gate_base.x
         start_y = gate_base.y
 

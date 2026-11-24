@@ -67,7 +67,7 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
 
         # 3. The outer frame, then the runners inside it
         inner, outer = frame_utils.frame_bounds(placed_bounds, config)
-        frame_obj = frame_utils.add_frame(collection, inner, config)
+        frame_obj = frame_utils.add_frame(collection, outer, config)
 
         runner_objects = runners_utils.add_trunks(collection, outer, config)
         link_objects, feeders_needed = runners_utils.add_gate_links(
