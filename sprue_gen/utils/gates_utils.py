@@ -2,6 +2,7 @@
 # Step 4 of the build. Picks where each gate lands on a part and builds
 # the gate cylinders.
 
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -31,9 +32,7 @@ def add_gate_cylinder(collection, base_point, tip_point, diameter, name, embed=0
     return add_runner_bar(collection, base_point, tip_point, diameter, name, segments=8)
 
 
-#  GATE FIT
-
-
+# GATE FIT
 # Test rays around the edge of a gate's end. One more goes through the middle.
 GATE_FIT_RIM_SAMPLES = 8
 
@@ -165,6 +164,8 @@ def gate_rank(fit, avoid_hits, quality=None):
 
 
 #  GATE TIP SEARCH
+
+EXTRA_GATE_MAX_TRIES = 120
 
 
 def find_best_gate_tip(
@@ -369,165 +370,53 @@ def region_has_gate(region, taken_tips, tolerance=0.01):
 
 
 def find_extra_gates(
-    obj,
-    existing_tips,
-    count,
-    near_dir,
-    min_weight,
-    base_x_near,
-    base_x_far,
-    gate_radius,
-    min_fit,
-    fallback_fit,
-    min_gap=10.0,
-    min_painted_gap=10.0,
-    max_slope=1.0,
-    max_tries=120,
-    avoid_faces=frozenset(),
+    placed, first_tip, count, near_base_x, far_base_x, avoid_faces, config
 ):
     """
-    Pick up to count extra gate tips for a part that already has gates at
-    existing_tips. near_dir points toward the injection point. base_x_near
-    and base_x_far are where gates on each side start.
-    The part must already be placed, with context.view_layer.update() run.
+    Pick up to count extra gate tips for a placed part whose gate 1 ends at
+    first_tip. near_base_x and far_base_x are where gates on each side start.
     Returns a list of (tip, side, touches_avoid). side is +1 for a gate from
     the near side and -1 for one from the far side.
     """
-    taken = list(existing_tips)  # every gate tip so far, for spacing
+    obj = placed.obj
+    # Closest two gates on the part may be
+    min_gap = config.min_gate_gap_ratio * placed.size.length
+    # Every gate tip so far. The searches below read it as it grows.
+    taken = [first_tip]
     picked = []  # (tip, side, touches_avoid)
-    backups = []  # (rank, fit, avoid_hits, tip, side) of gates kept for later
-
-    def keep(tip, side, fit, avoid_hits):
-        """Put a tested spot in picked or backups, or reject it."""
-        # Too little of the gate's end sits on the part
-        if fit < fallback_fit:
-            return "rejected"
-        # Clean and fits well, so use it now
-        if fit >= min_fit and not avoid_hits:
-            picked.append((tip, side, False))
-            taken.append(tip)
-            return "accepted"
-        # Not good enough yet. Keep it in case there aren't enough good gates.
-        backups.append((gate_rank(fit, avoid_hits), fit, avoid_hits, tip, side))
-        return "kept as a backup"
+    backups = []  # (rank, fit, avoid_hits, tip, side) of spots kept for later
 
     debug(
         f"extra gates for '{obj.name}': want {count}, gate spacing {min_gap:.1f} mm "
-        f"({min_painted_gap:.1f} mm for new painted regions)"
+        f"({config.min_painted_gate_gap:.1f} mm for new painted regions)"
     )
 
-    # Painted regions first, because the user asked for gates there
-    painted_regions = find_painted_clusters(obj, min_weight, avoid_faces)
-    debug(len(painted_regions), "painted region(s) found")
-
-    # Regions with no gate go first. Each group stays strongest paint first.
-    regions_to_try = sorted(
-        ((region_has_gate(region, taken), region) for region in painted_regions),
-        key=lambda entry: entry[0],
+    # Painted regions first, because the user asked for gates there. Then anywhere.
+    spots = itertools.chain(
+        painted_region_spots(obj, near_base_x, taken, min_gap, avoid_faces, config),
+        side_spots(
+            obj,
+            placed.face_dir,
+            near_base_x,
+            far_base_x,
+            taken,
+            min_gap,
+            avoid_faces,
+            config,
+        ),
     )
-
-    for region_number, (has_gate, region) in enumerate(regions_to_try, start=1):
+    for tip, side, fit, avoid_hits in spots:
+        # Too little of the gate's end sits on the part
+        if fit < config.fallback_gate_fit:
+            continue
+        # Not good enough yet. Keep it in case there aren't enough good gates.
+        if fit < config.min_gate_fit or avoid_hits:
+            backups.append((gate_rank(fit, avoid_hits), fit, avoid_hits, tip, side))
+            continue
+        picked.append((tip, side, False))
+        taken.append(tip)
         if len(picked) >= count:
             break
-
-        # Leave out faces that are too close to a gate we already have.
-        # A region with no gate yet may have its gate closer to the others.
-        gap = min_gap if has_gate else min_painted_gap
-        usable_faces = [
-            face for face in region if not is_too_close(face[1], taken, gap)
-        ]
-
-        description = "already has a gate" if has_gate else "no gate yet"
-        debug(
-            f"painted region {region_number} ({description}): {len(region)} faces, "
-            f"{len(usable_faces)} at least {gap:.1f} mm from existing gates"
-        )
-        if not usable_faces:
-            continue
-
-        # Find the best spot in this region for a gate from the near side
-        tip, fit, avoid_hits = find_best_gate_tip(
-            obj,
-            base_x_near,
-            usable_faces,
-            gate_radius,
-            min_fit,
-            max_slope,
-            avoid_faces=avoid_faces,
-        )
-        if tip is None:
-            debug(
-                "painted region skipped: every face in it needs a gate that is too steep"
-            )
-            continue
-
-        outcome = keep(tip, +1, fit, avoid_hits)
-        debug(f"painted region gate {outcome}, fit = {fit:.2f}")
-
-    # Then unpainted faces, far side first. Faces painted "avoid" are never tried.
-    if len(picked) < count:
-        curvatures = get_face_curvatures(obj)
-
-        near_dir = near_dir.normalized()
-        far_dir = -near_dir
-
-        # Only test one face per patch of surface this big
-        test_spacing = gate_radius * 6.0
-
-        # (side, direction it faces, X where its gates start, X for the other side)
-        sides_to_try = [
-            (-1, far_dir, base_x_far, base_x_near),
-            (+1, near_dir, base_x_near, base_x_far),
-        ]
-
-        for side, toward_dir, base_x, other_base_x in sides_to_try:
-            if len(picked) >= count:
-                break
-
-            # Test the best ranked faces on this side, up to max_tries of them
-            ranked = rank_gate_faces(
-                obj,
-                curvatures,
-                toward_dir,
-                base_x,
-                other_base_x,
-                max_slope,
-                avoid_faces=avoid_faces,
-            )
-
-            tries = 0
-            best_fit_seen = 0.0
-            tested_patches = set()
-            for _score, _poly_index, centre, _normal in ranked:
-                if len(picked) >= count:
-                    break
-                if tries >= max_tries:
-                    break
-                if is_too_close(centre, taken, min_gap):
-                    continue
-
-                # Neighbouring faces give the same result, so test one per patch
-                patch = (
-                    int(centre.x // test_spacing),
-                    int(centre.y // test_spacing),
-                    int(centre.z // test_spacing),
-                )
-                if patch in tested_patches:
-                    continue
-                tested_patches.add(patch)
-
-                tries += 1
-                fit, avoid_hits = gate_fit_at(
-                    obj, base_x, centre, gate_radius, avoid_faces
-                )
-                best_fit_seen = max(best_fit_seen, fit)
-                keep(centre, side, fit, avoid_hits)
-
-            side_name = "far" if side < 0 else "near"
-            debug(
-                f"{side_name} side: {len(ranked)} faces could face the gate, "
-                f"{tries} patches tested, best fit = {best_fit_seen:.2f}"
-            )
 
     # Fill any gaps with the best backups. They go in gate_rank order, so
     # backups that touch avoid come last.
@@ -543,6 +432,106 @@ def find_extra_gates(
 
     debug(f"extra gates for '{obj.name}': placed {len(picked)} of {count}")
     return picked
+
+
+def painted_region_spots(obj, base_x, taken, min_gap, avoid_faces, config):
+    """
+    For find_extra_gates. Yield (tip, side, fit, avoid_hits) for the best
+    near-side spot in each painted region, keeping clear of the tips in taken.
+    """
+    painted_regions = find_painted_clusters(obj, config.min_weight, avoid_faces)
+    debug(len(painted_regions), "painted region(s) found")
+
+    # Regions with no gate go first. Each group stays strongest paint first.
+    regions_to_try = sorted(
+        ((region_has_gate(region, taken), region) for region in painted_regions),
+        key=lambda entry: entry[0],
+    )
+
+    for region_number, (has_gate, region) in enumerate(regions_to_try, start=1):
+        # Leave out faces that are too close to a gate we already have.
+        # A region with no gate yet may have its gate closer to the others.
+        gap = min_gap if has_gate else config.min_painted_gate_gap
+        usable_faces = [
+            face for face in region if not is_too_close(face[1], taken, gap)
+        ]
+
+        description = "already has a gate" if has_gate else "no gate yet"
+        debug(
+            f"painted region {region_number} ({description}): {len(region)} faces, "
+            f"{len(usable_faces)} at least {gap:.1f} mm from existing gates"
+        )
+        if not usable_faces:
+            continue
+
+        tip, fit, avoid_hits = find_best_gate_tip(
+            obj,
+            base_x,
+            usable_faces,
+            config.gate_radius,
+            config.min_gate_fit,
+            config.max_gate_slope,
+            avoid_faces=avoid_faces,
+        )
+        if tip is not None:
+            yield tip, +1, fit, avoid_hits
+
+
+def side_spots(
+    obj, near_dir, near_base_x, far_base_x, taken, min_gap, avoid_faces, config
+):
+    """
+    For find_extra_gates. Yield (tip, side, fit, avoid_hits) for spots anywhere
+    on the part, far side first, best ranked faces first, keeping clear of the
+    tips in taken. Faces painted "avoid" are never tried.
+    """
+    curvatures = get_face_curvatures(obj)
+    near_dir = near_dir.normalized()
+
+    # Only test one face per patch of surface this big
+    test_spacing = config.gate_radius * 6.0
+
+    for side in (-1, +1):
+        if side > 0:
+            base_x, other_base_x = near_base_x, far_base_x
+        else:
+            base_x, other_base_x = far_base_x, near_base_x
+
+        ranked = rank_gate_faces(
+            obj,
+            curvatures,
+            near_dir * side,
+            base_x,
+            other_base_x,
+            config.max_gate_slope,
+            avoid_faces=avoid_faces,
+        )
+
+        best_fit_seen = 0.0
+        tested_patches = set()
+        for _score, _poly_index, centre, _normal in ranked:
+            if len(tested_patches) >= EXTRA_GATE_MAX_TRIES:
+                break
+            if is_too_close(centre, taken, min_gap):
+                continue
+
+            # Neighbouring faces give the same result, so test one per patch
+            patch = tuple(int(coord // test_spacing) for coord in centre)
+            if patch in tested_patches:
+                continue
+            tested_patches.add(patch)
+
+            fit, avoid_hits = gate_fit_at(
+                obj, base_x, centre, config.gate_radius, avoid_faces
+            )
+            best_fit_seen = max(best_fit_seen, fit)
+            yield centre, side, fit, avoid_hits
+
+        side_name = "far" if side < 0 else "near"
+        debug(
+            f"{side_name} side: {len(ranked)} faces could face the gate, "
+            f"{len(tested_patches)} patches tested, best fit = {best_fit_seen:.2f}"
+        )
 
 
 #  GATING A PLACED PART
@@ -585,21 +574,13 @@ def add_part_gates(context, placed, volume, avoid_faces, config):
     extra_gates = []
     if extra_wanted > 0:
         extra_gates = find_extra_gates(
-            part_obj,
-            [first_tip],
+            placed,
+            first_tip,
             extra_wanted,
-            face_dir,
-            config.min_weight,
             near_base_x,
             far_base_x,
-            config.gate_radius,
-            config.min_gate_fit,
-            config.fallback_gate_fit,
-            # Closest two gates on a part may be
-            min_gap=config.min_gate_gap_ratio * placed.size.length,
-            min_painted_gap=config.min_painted_gate_gap,
-            max_slope=config.max_gate_slope,
-            avoid_faces=avoid_faces,
+            avoid_faces,
+            config,
         )
 
     # (tip, side, touches_avoid) for every gate, gate 1 first
