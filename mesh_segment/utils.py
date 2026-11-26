@@ -19,6 +19,24 @@ NUM_BG_SAMPLES = 1000
 EPSILON = 1e-6  # prevent invalid math ops like doing log(0)
 K = 1e12  # "sufficiently large" constant to prevent seed verts from being labelled bg
 
+# Segmented part colours
+# Kelly's colours of maximum contrast, ordered so adjacent colours will contrast
+BODY_COLOUR = (1.0, 1.0, 1.0, 1.0)
+PART_PALETTE = (
+    (0.8963, 0.5457, 0.0000, 1.0),  # F3C300 yellow
+    (0.2423, 0.0931, 0.2874, 1.0),  # 875692 purple
+    (0.8963, 0.2307, 0.0000, 1.0),  # F38400 orange
+    (0.3564, 0.5906, 0.8796, 1.0),  # A1CAF1 light blue
+    (0.5149, 0.0000, 0.0319, 1.0),  # BE0032 red
+    (0.5395, 0.4452, 0.2159, 1.0),  # C2B280 buff
+    (0.0000, 0.2462, 0.0931, 1.0),  # 008856 green
+    (0.7913, 0.2747, 0.4125, 1.0),  # E68FAC pink
+    (0.0000, 0.1356, 0.3763, 1.0),  # 0067A5 blue
+    (0.9473, 0.2918, 0.1912, 1.0),  # F99379 pink-orange
+    (0.1170, 0.0762, 0.3095, 1.0),  # 604E97 violet
+    (0.4508, 0.0578, 0.1500, 1.0),  # B3446C raspberry
+)
+
 
 def get_sdf(mesh: bpy.types.Mesh) -> list:
     """
@@ -331,6 +349,28 @@ def assign_segment_materials(mesh: bpy.types.Mesh, vertex_labels, mat_fg, mat_bg
     material_indices = np.where(is_fg, fg_idx, bg_idx).astype(np.int32)
     mesh.polygons.foreach_set("material_index", material_indices)
     mesh.update()
+
+
+def get_colour_material(index: int) -> bpy.types.Material:
+    """
+    Returns the material for a part colour index. Index 0 is original body,
+    and the other indices cycle through the palette.
+    """
+    if index == 0:
+        return get_or_create_material("Sprue Colour 00", BODY_COLOUR)
+    slot = (index - 1) % len(PART_PALETTE)
+    return get_or_create_material(f"Sprue Colour {slot + 1:02d}", PART_PALETTE[slot])
+
+
+def next_colour_index(scene: bpy.types.Scene, current: int) -> int:
+    """
+    Returns the next colour index after the highest one used by any object in the scene,
+    skipping it if it would share a palette colour with the current index.
+    """
+    index = max((o.get("_sprue_colour", 0) for o in scene.objects), default=0) + 1
+    if current and (index - current) % len(PART_PALETTE) == 0:
+        index += 1
+    return index
 
 
 def fill_mesh(mesh: bpy.types.Mesh, use_beauty: bool = False):

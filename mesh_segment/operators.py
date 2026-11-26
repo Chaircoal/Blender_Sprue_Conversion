@@ -92,8 +92,12 @@ class SPRUE_OT_GenerateBoundaries(bpy.types.Operator):
                 mesh, sdf_array, lambda_weight, beta
             )
 
-            mat_fg = utils.get_or_create_material("Foreground", (1.0, 0.2, 0.2, 1.0))
-            mat_bg = utils.get_or_create_material("Background", (0.2, 0.4, 1.0, 1.0))
+            # Preview with the colours the pieces will get when segmented
+            current = obj.get("_sprue_colour", 0)
+            mat_fg = utils.get_colour_material(
+                utils.next_colour_index(context.scene, current)
+            )
+            mat_bg = utils.get_colour_material(current)
 
             utils.assign_segment_materials(mesh, vertex_labels, mat_fg, mat_bg)
         except exceptions.MeshSegmentError as e:
@@ -135,6 +139,8 @@ class SPRUE_OT_SegmentMesh(bpy.types.Operator):
         if "_sdf" in obj:
             del obj["_sdf"]
 
+        remainder_colour = obj.get("_sprue_colour", 0)
+        remainder_mat = utils.get_colour_material(remainder_colour)
         pre_segment_objs = set(bpy.context.scene.objects)
 
         bpy.ops.object.mode_set(mode="EDIT")
@@ -145,8 +151,23 @@ class SPRUE_OT_SegmentMesh(bpy.types.Operator):
         new_objs = list(post_segment_objs - pre_segment_objs)
         new_objs.append(obj)
 
+        # The bg labelled obj keeps its colour, fg keeps its new one
         for o in new_objs:
+            if o.data.materials[0] == remainder_mat:
+                o["_sprue_colour"] = remainder_colour
+            else:
+                o["_sprue_colour"] = utils.next_colour_index(
+                    context.scene, remainder_colour
+                )
             utils.fill_mesh(o.data)
+
+        # Make the bg labelled piece the only selected and active object
+        remainder = next(
+            (o for o in new_objs if o["_sprue_colour"] == remainder_colour), obj
+        )
+        for o in new_objs:
+            o.select_set(o is remainder)
+        context.view_layer.objects.active = remainder
 
         if original_mode != "OBJECT":
             bpy.ops.object.mode_set(mode=original_mode)
