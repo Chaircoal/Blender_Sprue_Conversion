@@ -2,12 +2,12 @@ import bpy
 from mathutils import Vector
 
 from ..priority_brush.utils import get_avoid_faces
-from ..progress_bar import ProgressMixin
+from ..progress_bar import ProgressBarMixin
 from .utils import frame_utils, gates_utils, layout_utils, merge_utils, runners_utils
 from .utils.common_utils import BuildConfig, BuildReport
 
 
-class SPRUE_OT_BuildSprue(ProgressMixin, bpy.types.Operator):
+class SPRUE_OT_BuildSprue(ProgressBarMixin, bpy.types.Operator):
     """Build the sprue to connect parts together"""
 
     bl_idname = "sprue.build_sprue"

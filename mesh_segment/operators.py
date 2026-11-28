@@ -5,11 +5,11 @@ import traceback
 import bpy
 from numpy import asarray
 
-from ..progress_bar import ProgressMixin
+from ..progress_bar import ProgressBarMixin
 from . import exceptions, utils
 
 
-class SPRUE_OT_PreprocessMesh(ProgressMixin, bpy.types.Operator):
+class SPRUE_OT_PreprocessMesh(ProgressBarMixin, bpy.types.Operator):
     """Prepare selected mesh for slicing."""
 
     bl_idname = "sprue.preprocess_mesh"
@@ -57,7 +57,7 @@ class SPRUE_OT_DrawForeground(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class SPRUE_OT_GenerateBoundaries(ProgressMixin, bpy.types.Operator):
+class SPRUE_OT_GenerateBoundaries(ProgressBarMixin, bpy.types.Operator):
     """Assigns materials to segments based on the selected seed vertices."""
 
     bl_idname = "sprue.generate_boundaries"
@@ -108,7 +108,7 @@ class SPRUE_OT_GenerateBoundaries(ProgressMixin, bpy.types.Operator):
         return {"FINISHED"}
 
 
-class SPRUE_OT_SegmentMesh(ProgressMixin, bpy.types.Operator):
+class SPRUE_OT_SegmentMesh(ProgressBarMixin, bpy.types.Operator):
     """Segments the mesh, by material, into separate objects."""
 
     bl_idname = "sprue.segment_mesh"

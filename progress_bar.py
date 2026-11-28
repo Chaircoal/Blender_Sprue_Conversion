@@ -57,7 +57,7 @@ def draw_progress_overlay(op):
 
 class ProgressBarMixin:
     """
-    Mixin to add progress bar to operators: class SPRUE_OT_X(ProgressMixin, bpy.types.Operator).
+    Mixin to add progress bar to operators: class SPRUE_OT_X(ProgressBarMixin, bpy.types.Operator).
 
     To use, write steps() instead of execute(). When you want to update the progress bar,
     yield the progress factor [0.0, 1.0]
