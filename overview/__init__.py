@@ -1,10 +1,11 @@
 import bpy
 
-from . import operators, ui
+from . import operators, ui, utils
 
 if "bpy" in locals():
     import importlib
 
+    importlib.reload(utils)
     importlib.reload(operators)
     importlib.reload(ui)
 

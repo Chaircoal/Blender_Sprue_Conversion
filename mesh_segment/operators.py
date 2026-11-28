@@ -5,11 +5,11 @@ import traceback
 import bpy
 from numpy import asarray
 
-from ..overview.utils import show_loading_spinner
+from ..progress_bar import ProgressMixin
 from . import exceptions, utils
 
 
-class SPRUE_OT_PreprocessMesh(bpy.types.Operator):
+class SPRUE_OT_PreprocessMesh(ProgressMixin, bpy.types.Operator):
     """Prepare selected mesh for slicing."""
 
     bl_idname = "sprue.preprocess_mesh"
@@ -21,11 +21,10 @@ class SPRUE_OT_PreprocessMesh(bpy.types.Operator):
         obj = context.active_object
         return obj is not None and obj.type == "MESH"
 
-    def execute(self, context):
-        show_loading_spinner()
-
+    def steps(self, context):
         obj = context.active_object
 
+        yield 0.0, "Computing shape diameter (SDF)"
         try:
             obj["_sdf"] = utils.get_sdf(obj.data)
         except exceptions.MeshSegmentError as e:
@@ -54,13 +53,11 @@ class SPRUE_OT_DrawForeground(bpy.types.Operator):
         return obj is not None and obj.type == "MESH"
 
     def execute(self, context) -> set[str]:
-        show_loading_spinner()
-
         bpy.ops.object.mode_set(mode="EDIT")
         return {"FINISHED"}
 
 
-class SPRUE_OT_GenerateBoundaries(bpy.types.Operator):
+class SPRUE_OT_GenerateBoundaries(ProgressMixin, bpy.types.Operator):
     """Assigns materials to segments based on the selected seed vertices."""
 
     bl_idname = "sprue.generate_boundaries"
@@ -72,14 +69,13 @@ class SPRUE_OT_GenerateBoundaries(bpy.types.Operator):
         obj = context.active_object
         return obj is not None and obj.type == "MESH"
 
-    def execute(self, context) -> set[str]:
-        show_loading_spinner()
-
+    def steps(self, context):
         obj = context.active_object
 
         try:
             mesh = obj.data
             if obj.get("_sdf") is None:
+                yield 0.0, "Computing shape diameter (SDF)"
                 obj["_sdf"] = utils.get_sdf(mesh)
 
             sdf_array = asarray(obj["_sdf"])
@@ -88,11 +84,13 @@ class SPRUE_OT_GenerateBoundaries(bpy.types.Operator):
 
             bpy.ops.object.mode_set(mode="OBJECT")  # ensure vertex selection updated
 
+            yield 0.5, "Labelling vertices"
             vertex_labels = utils.get_vertex_labels(
                 mesh, sdf_array, lambda_weight, beta
             )
 
             # Preview with the colours the pieces will get when segmented
+            yield 0.9, "Colouring segments"
             current = obj.get("_sprue_colour", 0)
             mat_fg = utils.get_colour_material(
                 utils.next_colour_index(context.scene, current)
@@ -110,7 +108,7 @@ class SPRUE_OT_GenerateBoundaries(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class SPRUE_OT_SegmentMesh(bpy.types.Operator):
+class SPRUE_OT_SegmentMesh(ProgressMixin, bpy.types.Operator):
     """Segments the mesh, by material, into separate objects."""
 
     bl_idname = "sprue.segment_mesh"
@@ -122,9 +120,7 @@ class SPRUE_OT_SegmentMesh(bpy.types.Operator):
         obj = context.active_object
         return obj is not None and obj.type == "MESH"
 
-    def execute(self, context: bpy.types.Context) -> set[str]:
-        show_loading_spinner()
-
+    def steps(self, context: bpy.types.Context):
         obj = context.active_object
 
         if len(obj.material_slots) < 2:
@@ -143,6 +139,7 @@ class SPRUE_OT_SegmentMesh(bpy.types.Operator):
         remainder_mat = utils.get_colour_material(remainder_colour)
         pre_segment_objs = set(bpy.context.scene.objects)
 
+        yield 0.0, "Separating by material"
         bpy.ops.object.mode_set(mode="EDIT")
         bpy.ops.mesh.separate(type="MATERIAL")
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -152,7 +149,8 @@ class SPRUE_OT_SegmentMesh(bpy.types.Operator):
         new_objs.append(obj)
 
         # The bg labelled obj keeps its colour, fg keeps its new one
-        for o in new_objs:
+        for i, o in enumerate(new_objs):
+            yield 0.3 + 0.7 * i / len(new_objs), f"Filling {o.name}"
             if o.data.materials[0] == remainder_mat:
                 o["_sprue_colour"] = remainder_colour
             else:

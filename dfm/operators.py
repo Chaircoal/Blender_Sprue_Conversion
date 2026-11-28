@@ -2,11 +2,11 @@ import bmesh
 import bpy
 
 from .. import mesh_utils
-from ..overview.utils import show_loading_spinner
+from ..progress_bar import ProgressBarMixin
 from . import utils
 
 
-class SPRUE_OT_AnalyzeMesh(bpy.types.Operator):
+class SPRUE_OT_AnalyzeMesh(ProgressBarMixin, bpy.types.Operator):
     """Analyse the selected mesh: compute problem areas and detect islands"""
 
     bl_idname = "sprue.analyze_mesh"
@@ -19,16 +19,16 @@ class SPRUE_OT_AnalyzeMesh(bpy.types.Operator):
             context.active_object is not None and context.active_object.type == "MESH"
         )
 
-    def execute(self, context):
-        show_loading_spinner()
-
+    def steps(self, context):
         obj = context.active_object
         settings = context.scene.dfm_properties
 
+        yield 0.0, "Computing curvature"
         bm = mesh_utils.get_bmesh(obj)
         curvatures = mesh_utils.compute_face_curvature(bm)
 
         # Check if the active mesh is manifold
+        yield 0.25, "Checking manifold and wall thickness"
         manifold_result = utils.check_mesh_manifold(bm, obj)
 
         # Store non-manifold results for later use
@@ -69,6 +69,7 @@ class SPRUE_OT_AnalyzeMesh(bpy.types.Operator):
         obj["_sprue_curvatures"] = curvatures
 
         # Island detection
+        yield 0.75, "Finding islands"
         islands = utils.find_islands(bm)
         settings.last_island_count = len(islands)
 
@@ -76,6 +77,7 @@ class SPRUE_OT_AnalyzeMesh(bpy.types.Operator):
             bm.free()
 
         # Apply heatmap
+        yield 0.9, "Applying heatmap"
         utils.apply_heatmap_vertex_colors(obj, curvatures)
         settings.heatmap_visible = True
 
@@ -122,8 +124,6 @@ class SPRUE_OT_SelectNonManifold(bpy.types.Operator):
         return False
 
     def execute(self, context):
-        show_loading_spinner()
-
         obj = context.active_object
         open_edge_indices = obj["_sprue_open_edge_indices"]
         non_manifold_edge_indices = obj["_sprue_non_manifold_edge_indices"]
