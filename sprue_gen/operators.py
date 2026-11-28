@@ -1,13 +1,13 @@
 import bpy
 from mathutils import Vector
 
-from ..overview.utils import show_loading_spinner
 from ..priority_brush.utils import get_avoid_faces
+from ..progress_bar import ProgressMixin
 from .utils import frame_utils, gates_utils, layout_utils, merge_utils, runners_utils
 from .utils.common_utils import BuildConfig, BuildReport
 
 
-class SPRUE_OT_BuildSprue(bpy.types.Operator):
+class SPRUE_OT_BuildSprue(ProgressMixin, bpy.types.Operator):
     """Build the sprue to connect parts together"""
 
     bl_idname = "sprue.build_sprue"
@@ -22,14 +22,13 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
         )
         return context.mode == "OBJECT" and has_meshes
 
-    def execute(self, context):
-        show_loading_spinner()
-
+    def steps(self, context):
         config = BuildConfig.from_settings(context.scene.spruegen_properties)
         report = BuildReport()
         collection = context.collection
 
         # 1. Every part, largest first, and the central injection sprue
+        yield 0.0, "Measuring parts"
         parts = layout_utils.get_all_part_volume()
         injection_obj = gates_utils.add_gate_cylinder(
             collection,
@@ -51,6 +50,12 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
             )
 
             for part_obj, volume in quad_parts:
+                # placed_bounds gains one entry per finished part
+                yield (
+                    0.05 + 0.65 * len(placed_bounds) / len(parts),
+                    f"Placing and gating {part_obj.name}",
+                )
+
                 # Faces painted "avoid". Indices survive orient_part baking the
                 # rotation in, so this set is good for the whole build
                 avoid_faces = get_avoid_faces(part_obj)
@@ -66,6 +71,7 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
                 feeder_jobs += part_gates.feeder_jobs
 
         # 3. The outer frame, then the runners inside it
+        yield 0.7, "Building frame and runners"
         inner, outer = frame_utils.frame_bounds(placed_bounds, config)
         frame_obj = frame_utils.add_frame(collection, outer, config)
 
@@ -79,6 +85,7 @@ class SPRUE_OT_BuildSprue(bpy.types.Operator):
         )
 
         # 4. Union everything into one mesh, keeping the originals hidden for Clear all
+        yield 0.8, "Merging into one mesh"
         part_copies = merge_utils.copy_parts(collection, parts)
         merge_utils.merge_sprue(
             frame_obj, runner_objects + gate_objects + part_copies + [injection_obj]
