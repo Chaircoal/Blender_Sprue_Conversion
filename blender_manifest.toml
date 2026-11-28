@@ -26,14 +26,12 @@ wheels = [
 
   # Windows wheels
   "wheels/windows/msvc_runtime-14.44.35112-cp313-cp313-win_amd64.whl",
-  "wheels/windows/numpy-2.5.3-cp313-cp313-win_amd64.whl",
   "wheels/windows/PyMaxflow-1.3.2-cp313-cp313-win_amd64.whl",
   "wheels/windows/pymeshlab-2025.7.post1-cp313-cp313-win_amd64.whl",
   "wheels/windows/scikit_learn-1.9.1-cp313-cp313-win_amd64.whl",
   "wheels/windows/scipy-1.18.1-cp313-cp313-win_amd64.whl",
 
   # Linux wheels
-  "wheels/linux/numpy-2.2.6-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
   "wheels/linux/PyMaxflow-1.3.2-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
   "wheels/linux/pymeshlab-2025.7.post1-cp313-cp313-manylinux_2_35_x86_64.whl",
   "wheels/linux/scikit_learn-1.7.2-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
