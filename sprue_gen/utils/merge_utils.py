@@ -9,19 +9,18 @@ import bpy
 from ... import mesh_utils
 
 
-def copy_parts(collection, parts):
+def copy_parts(parts):
     """
     Copy every part so the originals can be restored later by Clear all.
     The copies are what gets joined into the sprue.
-    parts is [(object, volume), ...]. Returns the copies.
+    parts is a list of objects. Returns the copies.
     """
     part_copies = []
-    for part_obj, _volume in parts:
+    for part_obj in parts:
         copy_obj = part_obj.copy()
         copy_obj.data = part_obj.data.copy()  # own mesh, so the original is untouched
         copy_obj.vertex_groups.clear()  # paint data stays on the original, not in the final sprue
         copy_obj.name = f"_part_copy_{part_obj.name}"
-        collection.objects.link(copy_obj)
         part_copies.append(copy_obj)
     return part_copies
 
@@ -39,7 +38,6 @@ def merge_sprue(frame_obj, to_join):
         bpy.data.objects.remove(obj, do_unlink=True)
         bpy.data.meshes.remove(mesh)
 
-    # Triangulate the merged mesh
     bm = bmesh.new()
     bm.from_mesh(merged.data)
 
@@ -62,6 +60,6 @@ def hide_original_parts(parts):
     Hide the original parts (the sprue now contains copies of them).
     Clear all looks for this marker to bring them back.
     """
-    for part_obj, _volume in parts:
+    for part_obj in parts:
         part_obj["_sprue_hidden_by_build"] = True
         part_obj.hide_set(True)

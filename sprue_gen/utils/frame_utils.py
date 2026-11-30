@@ -61,13 +61,12 @@ def frame_bounds(placed_bounds, config):
     return inner, outer
 
 
-def add_frame(collection, outer, config, segments=RUNNER_SEGMENTS):
+def add_frame(outer, config, segments=RUNNER_SEGMENTS):
     """
-    Build the rectangular runner frame as one manifold mesh (four round bars
-    with a ball at each corner, unioned together) and link it into collection.
+    Build the rectangular runner frame as one manifold mesh object.
 
-    outer (Bounds) is where the bar centre lines go, from frame_bounds.
-    The frame is centred at Z=0. Returns the new object.
+    outer (Bounds) is where the bar center lines go, from frame_bounds.
+    The frame is centered at Z=0. Returns the new object.
     """
     radius = config.frame_diameter / 2.0
     corners = [
@@ -109,5 +108,4 @@ def add_frame(collection, outer, config, segments=RUNNER_SEGMENTS):
     # bmesh_to_object linked it to the scene collection
     for owner in list(frame_obj.users_collection):
         owner.objects.unlink(frame_obj)
-    collection.objects.link(frame_obj)
     return frame_obj

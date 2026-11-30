@@ -49,10 +49,10 @@ def add_round_bar(bm, p1, p2, radius, segments=RUNNER_SEGMENTS):
     bm.faces.new(end_ring)
 
 
-def add_runner_bar(collection, p1, p2, diameter, name, segments=RUNNER_SEGMENTS):
+def add_runner_bar(p1, p2, diameter, name, segments=RUNNER_SEGMENTS):
     """
-    Build a straight round runner bar between p1 and p2 and link it into the
-    collection as a new object. p1/p2 are the centres of the bar's two ends,
+    Build a straight round runner bar between p1 and p2 as a new, unlinked
+    object. p1/p2 are the centres of the bar's two ends,
     so the bar's axis runs through them (gates start on this axis at Z = 0).
     Returns the new object, or None if p1/p2 are too close.
     """
@@ -70,7 +70,6 @@ def add_runner_bar(collection, p1, p2, diameter, name, segments=RUNNER_SEGMENTS)
 
     bar_obj = bpy.data.objects.new(name, mesh)
     bar_obj.location = (0.0, 0.0, 0.0)
-    collection.objects.link(bar_obj)
     return bar_obj
 
 
@@ -167,7 +166,7 @@ def find_feeder_end(x, start_y, direction, end_y, placed_bounds, half_width, cle
 # runs along Y from the X trunk out to the frame.
 
 
-def add_trunks(collection, outer, config):
+def add_trunks(outer, config):
     """
     The Y trunk down the middle (between the left and right quadrants) and the
     X trunk across it (between the top and bottom quadrants), each running
@@ -181,14 +180,14 @@ def add_trunks(collection, outer, config):
     trunks = []
     for start, end, axis in ends:
         trunk = add_runner_bar(
-            collection, start, end, config.runner_diameter, f"_runner_trunk_{axis}"
+            start, end, config.runner_diameter, f"_runner_trunk_{axis}"
         )
         if trunk:
             trunks.append(trunk)
     return trunks
 
 
-def add_gate_links(collection, feeder_jobs, inner, placed_bounds, config):
+def add_gate_links(feeder_jobs, inner, placed_bounds, config):
     """
     Gates that are close to the Y trunk or the outer frame don't need their
     own feeder. Instead a short bar links the gate straight to that wall.
@@ -228,7 +227,6 @@ def add_gate_links(collection, feeder_jobs, inner, placed_bounds, config):
         gate_end_x = gate_base.x - extend_dir_x * (runner_diameter / 4)
 
         link_obj = add_runner_bar(
-            collection,
             Vector((wall_end_x, gate_base.y, 0.0)),
             Vector((gate_end_x, gate_base.y, 0.0)),
             runner_diameter / 2,
@@ -240,7 +238,7 @@ def add_gate_links(collection, feeder_jobs, inner, placed_bounds, config):
     return links, feeders_needed
 
 
-def add_feeders(collection, feeders_needed, outer, placed_bounds, config):
+def add_feeders(feeders_needed, outer, placed_bounds, config):
     """
     One bar per remaining gate, from the X trunk out to the frame, passing
     through the gate base and stopping short of any part in the way.
@@ -293,7 +291,6 @@ def add_feeders(collection, feeders_needed, outer, placed_bounds, config):
         )
 
         feeder_obj = add_runner_bar(
-            collection,
             Vector((feeder_x, centre_end_y, 0.0)),
             Vector((feeder_x, outer_end_y, 0.0)),
             runner_diameter / 2,

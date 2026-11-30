@@ -15,10 +15,10 @@ from .common_utils import GATE_MAX_FACING_ANGLE_DEG, debug
 from .runners_utils import add_runner_bar
 
 
-def add_gate_cylinder(collection, base_point, tip_point, diameter, name, embed=0.0):
+def add_gate_cylinder(base_point, tip_point, diameter, name, embed=0.0):
     """
-    Build an 8-sided gate cylinder from base_point to tip_point and add it to
-    collection. base_point is in the gap beside the part. tip_point is on the
+    Build an 8-sided gate cylinder from base_point to tip_point as a new,
+    unlinked object. base_point is in the gap beside the part. tip_point is on the
     part's surface. Both are in world space.
     embed moves the tip this many mm further along the gate, so the gate sinks
     slightly into the part.
@@ -29,7 +29,7 @@ def add_gate_cylinder(collection, base_point, tip_point, diameter, name, embed=0
         return None
 
     tip_point = tip_point + direction.normalized() * embed
-    return add_runner_bar(collection, base_point, tip_point, diameter, name, segments=8)
+    return add_runner_bar(base_point, tip_point, diameter, name, segments=8)
 
 
 # GATE FIT
@@ -552,7 +552,7 @@ class PartGates:
     extra_placed: int  # extra gates actually placed
 
 
-def add_part_gates(context, placed, volume, avoid_faces, config):
+def add_part_gates(placed, volume, avoid_faces, config):
     """
     Build every gate for a placed part (a layout_utils.PlacedPart).
     Gate 1 comes from the near side. Then come any extra gates the part's
@@ -596,7 +596,6 @@ def add_part_gates(context, placed, volume, avoid_faces, config):
             name += f"_{gate_number}"
 
         gate_obj = add_gate_cylinder(
-            context.collection,
             base,
             tip,
             config.gate_diameter,

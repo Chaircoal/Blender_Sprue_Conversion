@@ -8,8 +8,10 @@ if "bpy" in locals():
     importlib.reload(operators)
 
 CLASSES = (
+    properties.SprueGenPart,
     properties.SprueGenProperties,
     operators.SPRUE_OT_BuildSprue,
+    operators.SPRUE_OT_MergeSprue,
     ui.SPRUE_PT_SprueGen,
 )
 

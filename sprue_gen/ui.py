@@ -32,6 +32,7 @@ class SPRUE_PT_SprueGen(bpy.types.Panel):
         box.label(text="Organize Parts", icon="ERROR")
         col = box.column(align=True)
         col.operator(operators.SPRUE_OT_BuildSprue.bl_idname, icon="MOD_BUILD")
+        col.operator(operators.SPRUE_OT_MergeSprue.bl_idname, icon="AUTOMERGE_OFF")
 
         col.separator()
         col.label(text="Re-run Analyze Mesh after building", icon="INFO")

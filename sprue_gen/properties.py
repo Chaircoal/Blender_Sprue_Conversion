@@ -1,8 +1,12 @@
 ## Settings for sprue generation
 ## All lengths are in millimetres and are read by SPRUE_OT_BuildSprue.
 
-from bpy.props import FloatProperty, IntProperty
-from bpy.types import PropertyGroup
+from bpy.props import CollectionProperty, FloatProperty, IntProperty, PointerProperty
+from bpy.types import Object, PropertyGroup
+
+
+class SprueGenPart(PropertyGroup):
+    obj: PointerProperty(type=Object)
 
 
 class SprueGenProperties(PropertyGroup):
@@ -69,3 +73,5 @@ class SprueGenProperties(PropertyGroup):
         max=2000.0,
         step=100.0,
     )
+    sprue_frame: PointerProperty(type=Object)
+    built_parts: CollectionProperty(type=SprueGenPart)
