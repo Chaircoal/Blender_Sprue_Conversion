@@ -14,16 +14,13 @@ import bpy
 import numpy as np
 from mathutils import Quaternion, Vector
 
+from ...mesh_utils import get_v_coords
 from ...priority_brush.utils import get_painted_face_normals, painted_centroid_local
 from . import common_utils
 from .common_utils import GATE_MAX_FACING_ANGLE_DEG, debug
 
-
 #  COLLECTING PARTS
 
-
-# Objects this add-on creates itself. They must never be treated as parts,
-# otherwise running the operator a second time would pick them up as parts
 GENERATED_NAME_PREFIXES = (
     "Main_Injection_Sprue",
     "Sprue_Frame",
@@ -113,7 +110,7 @@ def orient_part(context, obj, min_weight, face_dir, avoid_faces=frozenset()):
 
     Turns the object around Z picks the angle where the most
     painted surface (weighted by paint strength and area) points back at a
-    gate's end cap, so a gate coming in along -face_dir can sit on it.
+    gate's end cap, so a gate coming in along -face_dir can attach.
 
     Faces in avoid_faces (painted "avoid") never count as somewhere to aim a
     gate. Face indices don't change when the rotation is baked in, so the same
@@ -197,11 +194,7 @@ def find_thinnest_axis(obj):
     """
     The direction (local space) in which obj is thinnest, and its width there.
 
-    The thinnest direction of a shape is (almost always) at right angles to one
-    of the faces of its convex hull, so every hull face normal is tried, plus
-    the three principal axes of the vertices as a fallback. Width along a
-    direction is the distance between the two furthest-apart vertices measured
-    along it, so dense detail in one area doesn't skew the answer.
+    Tries each convex hull face normal and uses the one the part is thinnest along.
 
     Returns (axis: Vector, width: float).
     """
@@ -209,35 +202,30 @@ def find_thinnest_axis(obj):
     if vertex_count == 0:
         return Vector((0.0, 0.0, 1.0)), 0.0
 
-    coords = np.empty(vertex_count * 3)
-    obj.data.vertices.foreach_get("co", coords)
-    points = coords.reshape(-1, 3)
+    points = get_v_coords(obj.data)
 
     candidates = []
     if vertex_count >= 4:
         bm = bmesh.new()
-        for v in obj.data.vertices:
-            bm.verts.new(v.co)
-        try:
-            hull = bmesh.ops.convex_hull(bm, input=bm.verts[:])
-            for element in hull["geom"]:
-                if isinstance(element, bmesh.types.BMFace):
-                    element.normal_update()
-                    if element.normal.length > 0.5:
-                        candidates.append(element.normal.normalized()[:])
-        except (RuntimeError, ValueError):
-            pass  # flat or degenerate mesh, the principal axes below still work
+        for co in points:
+            bm.verts.new(co)
+
+        bmesh.ops.convex_hull(bm, input=bm.verts[:])
+        bm.normal_update()
+
+        hull_points = [v.co[:] for v in bm.verts if v.link_faces]
+        hull_points = np.array(hull_points)
+
         bm.free()
 
-    centred = points - points.mean(axis=0)
-    _eigvals, eigvecs = np.linalg.eigh(centred.T @ centred)
-    candidates.extend(eigvecs.T.tolist())
+    if not candidates:
+        return Vector((0, 0, 1)), float(np.ptp(points[:, 2]))
 
     directions = np.array(candidates)
-    projected = points @ directions.T
-    widths = projected.max(axis=0) - projected.min(axis=0)
+    widths = np.ptp(hull_points @ directions.T, axis=0)
     best = int(np.argmin(widths))
-    return Vector(directions[best]).normalized(), float(widths[best])
+
+    return Vector(directions[best]), float(widths[best])
 
 
 def best_turn_toward(
