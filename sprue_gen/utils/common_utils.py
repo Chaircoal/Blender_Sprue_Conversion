@@ -2,7 +2,6 @@
 # Used by every step of the sprue build: debug output, the settings every
 # step reads (BuildConfig), and the problems collected for the user (BuildReport).
 
-import math
 from dataclasses import dataclass, field
 
 DEBUG = False
@@ -47,7 +46,6 @@ class BuildConfig:
     min_gate_fit: float = (
         0.75  # how much of the gate's end must sit on flat surface (1.0 = all of it)
     )
-    max_gate_slope_deg: float = 10.0  # steepest a gate may climb or drop (0 = flat)
     fallback_gate_fit: float = (
         0.5  # extra gates settle for this if nothing fits as well as min_gate_fit
     )
@@ -83,11 +81,6 @@ class BuildConfig:
     @property
     def gate_radius(self):
         return self.gate_diameter / 2
-
-    @property
-    def max_gate_slope(self):
-        """max_gate_slope_deg as rise over run."""
-        return math.tan(math.radians(self.max_gate_slope_deg))
 
 
 @dataclass

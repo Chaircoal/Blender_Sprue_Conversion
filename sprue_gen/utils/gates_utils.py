@@ -136,11 +136,12 @@ def gate_cap_hits(
 def gate_fit_at(obj, base_x, tip, radius, avoid_faces=frozenset()):
     """
     Run gate_cap_hits for a gate from its usual start point to tip.
-    Gates start at X = base_x and Z = 0, level with the tip in Y.
+    Gates are at Z = 0 from X = base_x to the tip.
     Returns (fit, avoid_hits).
     """
     base = Vector((base_x, tip.y, 0.0))
-    return gate_cap_hits(obj, base, tip, radius, avoid_faces=avoid_faces)
+    flat_tip = Vector((tip.x, tip.y, 0.0))
+    return gate_cap_hits(obj, base, flat_tip, radius, avoid_faces=avoid_faces)
 
 
 def gate_rank(fit, avoid_hits, quality=None):
@@ -171,42 +172,32 @@ EXTRA_GATE_MAX_TRIES = 120
 def find_best_gate_tip(
     obj,
     base_x,
-    painted_faces,
+    priority_faces,
     gate_radius,
     min_fit,
-    max_slope,
-    max_candidates=150,
     avoid_faces=frozenset(),
 ):
     """
-    Find the best face in painted_faces to put the end of a gate on.
-    painted_faces is a list of (weight, centre_world, normal_world), with
-    avoid faces already left out. base_x is where the gate starts.
+    Find the best face in priority_faces to put the end of a gate on.
+    priority_faces is a list of (weight, centre_world, normal_world).
+    base_x is where the gate starts.
     Returns (tip, fit, avoid_hits), or (None, 0.0, 0) if no face could be tested.
     """
-    # Painted areas can have thousands of faces, so test an evenly spread sample
-    candidates = painted_faces
-    if len(candidates) > max_candidates:
-        candidates = candidates[:: len(candidates) // max_candidates]
+    candidates = priority_faces
 
     # Split the faces by whether they point back at the gate
     facing = []  # (centre, quality)
     not_facing = []  # (centre, None)
     for weight, centre, normal in candidates:
-        # Skip faces that need a gate steeper than max_slope (gates start at Z = 0)
-        horizontal = abs(centre.x - base_x)
-        if horizontal < 1e-6:
-            continue
-        slope = abs(centre.z) / horizontal
-        if slope > max_slope:
+        # Gates are level at Z = 0, so skip faces their end can't reach
+        if abs(centre.z) > gate_radius:
             continue
 
         # A face that doesn't point back at the gate can only be reached
         # through the part
-        gate_direction = (centre - Vector((base_x, centre.y, 0.0))).normalized()
+        gate_direction = Vector((centre.x - base_x, 0.0, 0.0)).normalized()
         if faces_gate(normal, gate_direction):
-            # Stronger paint is better. Flatter gates get a small bonus.
-            facing.append((centre, weight - 0.25 * (slope / max_slope)))
+            facing.append((centre, weight))  # stronger paint is better
         else:
             not_facing.append((centre, None))
 
@@ -242,7 +233,6 @@ def find_clean_gate_tip(
     other_base_x,
     gate_radius,
     min_fit,
-    max_slope,
     avoid_faces,
 ):
     """
@@ -258,7 +248,7 @@ def find_clean_gate_tip(
         toward_dir.normalized(),
         base_x,
         other_base_x,
-        max_slope,
+        gate_radius,
         avoid_faces=avoid_faces,
     )
     # Flip the score, so better faces get a higher weight
@@ -270,7 +260,6 @@ def find_clean_gate_tip(
         candidates,
         gate_radius,
         min_fit,
-        max_slope,
         avoid_faces=avoid_faces,
     )
 
@@ -281,19 +270,21 @@ def rank_gate_faces(
     toward_dir,
     base_x,
     other_base_x,
-    max_slope,
+    gate_radius,
     avoid_faces=frozenset(),
 ):
     """
-    Score every face on obj that could take a gate from one side of the part.
-    toward_dir is the direction that side faces, in world space.
-    base_x is where gates on this side start. other_base_x is where gates on
-    the other side start.
-    Faces in avoid_faces are left out. So are faces that point the wrong way
-    and faces that need a gate steeper than max_slope.
+    Score every face on `obj` that could take a gate.
 
-    Returns a list of (score, face_index, face_centre_world, face_normal_world),
-    best first. A lower score is better.
+    `toward_dir` is the direction that side faces, in world space.
+    `base_x` is where gates on this side start.
+    `other_base_x` is where gates on the other side start.
+
+    Faces in avoid_faces are left out. So are faces that point the wrong way
+    and faces too far from Z = 0 for the end of a level gate to reach.
+
+    Returns a list of (`score`, `face_index`, `face_centre_world`, `face_normal_world`),
+    sorted from best to worst.
     """
     side_to_side = base_x - other_base_x
     min_alignment = math.cos(math.radians(GATE_MAX_FACING_ANGLE_DEG))
@@ -303,40 +294,21 @@ def rank_gate_faces(
         if poly.index in avoid_faces:
             continue
 
-        # Skip faces that don't point out of this side. gate_cap_hits would reject them.
+        # Skip faces that don't point out of this side
         alignment = normal_world.dot(toward_dir)
         if alignment < min_alignment:
             continue
 
-        # Skip faces that need a gate steeper than max_slope
-        horizontal_distance = abs(centre_world.x - base_x)
-        horizontal_distance = max(horizontal_distance, 1e-6)
-        slope = abs(centre_world.z) / horizontal_distance
-        if slope > max_slope:
-            continue
-
         # How far toward this side the face is: 0 = other side, 1 = this side
-        if abs(side_to_side) > 1e-6:
-            depth = (centre_world.x - other_base_x) / side_to_side
-        else:
-            depth = 0.0
+        depth = (centre_world.x - other_base_x) / side_to_side
 
         # Curvature of the face (flat faces make better gates)
-        if poly.index < len(curvatures):
-            curvature = curvatures[poly.index]
-        else:
-            curvature = 0.5
+        curvature = curvatures[poly.index]
 
-        # Lower is better. Flat faces far across the part, with gentle gates, win.
-        score = (
-            (0.20 * curvature)
-            - (0.15 * alignment)
-            - (0.45 * depth)
-            + (0.20 * slope / max_slope)
-        )
+        # Lower is better. Flat faces far across the part win.
+        score = (0.20 * curvature) - (0.15 * alignment) - (0.45 * depth)
         ranked.append((score, poly.index, centre_world, normal_world))
 
-    # face_index is unique, so ties never compare Vectors
     ranked.sort()
     return ranked
 
@@ -470,7 +442,6 @@ def painted_region_spots(obj, base_x, taken, min_gap, avoid_faces, config):
             usable_faces,
             config.gate_radius,
             config.min_gate_fit,
-            config.max_gate_slope,
             avoid_faces=avoid_faces,
         )
         if tip is not None:
@@ -503,15 +474,13 @@ def side_spots(
             near_dir * side,
             base_x,
             other_base_x,
-            config.max_gate_slope,
+            config.gate_radius,
             avoid_faces=avoid_faces,
         )
 
         best_fit_seen = 0.0
         tested_patches = set()
         for _score, _poly_index, centre, _normal in ranked:
-            if len(tested_patches) >= EXTRA_GATE_MAX_TRIES:
-                break
             if is_too_close(centre, taken, min_gap):
                 continue
 
@@ -591,6 +560,7 @@ def add_part_gates(placed, volume, avoid_faces, config):
     for gate_number, (tip, side, _touches_avoid) in enumerate(all_gates, start=1):
         base_x = near_base_x if side > 0 else far_base_x
         base = Vector((base_x, tip.y, 0.0))
+        tip = Vector((tip.x, tip.y, 0.0))
         name = f"_gate_{part_obj.name}"
         if gate_number > 1:
             name += f"_{gate_number}"
@@ -638,7 +608,6 @@ def pick_first_gate_tip(placed, near_base_x, far_base_x, avoid_faces, config):
             painted_faces,
             config.gate_radius,
             config.min_gate_fit,
-            config.max_gate_slope,
             avoid_faces=avoid_faces,
         )
 
@@ -658,7 +627,6 @@ def pick_first_gate_tip(placed, near_base_x, far_base_x, avoid_faces, config):
             far_base_x,
             config.gate_radius,
             config.min_gate_fit,
-            config.max_gate_slope,
             avoid_faces,
         )
         if alt_tip is not None and gate_rank(alt_fit, alt_hits) < gate_rank(
