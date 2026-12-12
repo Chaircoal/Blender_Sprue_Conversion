@@ -4,8 +4,8 @@ import traceback
 
 import bmesh
 import bpy
+import numpy as np
 from bmesh.types import BMEdgeSeq
-from numpy import asarray
 
 from ..progress_bar import ProgressBarMixin
 from . import exceptions, utils
@@ -80,7 +80,7 @@ class SPRUE_OT_GenerateBoundaries(ProgressBarMixin, bpy.types.Operator):
                 yield 0.0, "Computing shape diameter (SDF)"
                 obj["_sdf"] = utils.get_sdf(mesh)
 
-            sdf_array = asarray(obj["_sdf"])
+            sdf_array = np.asarray(obj["_sdf"])
             lambda_weight = context.scene.meshsegment_properties.lambda_weight
             beta = context.scene.meshsegment_properties.beta
 
@@ -123,17 +123,25 @@ class SPRUE_OT_RelaxBoundary(ProgressBarMixin, bpy.types.Operator):
 
     def steps(self, context):
         obj = context.active_object
-
-        if len(obj.material_slots) < 2:
-            self.report({"ERROR"}, "There's no boundary loop to relax.")
-            return {"CANCELLED"}
+        mesh = obj.data
+        original_mode = obj.mode
 
         # refresh mesh data
-        if obj.mode == "EDIT":
+        if original_mode == "EDIT":
             bpy.ops.object.mode_set(mode="OBJECT")
-        bpy.ops.object.mode_set(mode="EDIT")
 
-        bm_mod = bmesh.from_edit_mesh(obj.data)
+        # early exit if no boundary between materials
+        mats = np.empty(len(mesh.polygons), dtype=np.int32)
+        mesh.polygons.foreach_get("material_index", mats)
+        if mats.size == 0 or mats.min() == mats.max():
+            bpy.ops.object.mode_set(mode=original_mode)
+            self.report({"WARNING"}, "There's no boundary loop to relax.")
+            return {"CANCELLED"}
+
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_all(action="DESELECT")
+
+        bm_mod = bmesh.from_edit_mesh(mesh)
 
         boundary_edges: list[BMEdgeSeq] = []
         yield 0.1, "Finding boundary"
@@ -145,8 +153,11 @@ class SPRUE_OT_RelaxBoundary(ProgressBarMixin, bpy.types.Operator):
                 if any(f.material_index != first_mat for f in faces[1:]):
                     boundary_edges.append(e)
                     e.select_set(True)
-                else:
-                    e.select_set(False)
+
+        if not boundary_edges:
+            bpy.ops.object.mode_set(mode=original_mode)
+            self.report({"WARNING"}, "There's no boundary loop to relax.")
+            return {"CANCELLED"}
 
         bm_mod.select_flush(False)
 
@@ -161,8 +172,9 @@ class SPRUE_OT_RelaxBoundary(ProgressBarMixin, bpy.types.Operator):
 
         yield 0.9, "Updating mesh"
         bm_mod.normal_update()
-        bmesh.update_edit_mesh(obj.data, loop_triangles=True, destructive=True)
+        bmesh.update_edit_mesh(mesh, loop_triangles=True, destructive=False)
 
+        # don't return to original mode to show relaxed loop selected in edit mode
         return {"FINISHED"}
 
 
