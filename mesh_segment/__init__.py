@@ -1,13 +1,12 @@
 import bpy
 
-from . import looptools_relax, operators, properties, ui
+from . import operators, properties, ui
 
 if "bpy" in locals():
     import importlib
 
     importlib.reload(properties)
     importlib.reload(operators)
-    importlib.reload(looptools_relax)
     importlib.reload(ui)
 
 
@@ -17,7 +16,7 @@ CLASSES = (
     operators.SPRUE_OT_DrawForeground,
     operators.SPRUE_OT_GenerateBoundaries,
     operators.SPRUE_OT_SegmentMesh,
-    looptools_relax.SPRUE_OT_LoopToolsRelaxBoundary,
+    operators.SPRUE_OT_RelaxBoundary,
     ui.SPRUE_PT_MeshSegment,
 )
 

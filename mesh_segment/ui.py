@@ -1,7 +1,6 @@
 import bpy
 
 from . import operators
-from .looptools_relax import SPRUE_OT_LoopToolsRelaxBoundary
 
 
 class SPRUE_PT_MeshSegment(bpy.types.Panel):
@@ -31,5 +30,5 @@ class SPRUE_PT_MeshSegment(bpy.types.Panel):
             box.prop(props, "beta")
 
         # Once Blender 5.3 is released, we should use the builtin relax_edge_loops func
-        col.operator(SPRUE_OT_LoopToolsRelaxBoundary.bl_idname)
+        col.operator(operators.SPRUE_OT_RelaxBoundary.bl_idname)
         col.operator(operators.SPRUE_OT_SegmentMesh.bl_idname, icon="MOD_BOOLEAN")

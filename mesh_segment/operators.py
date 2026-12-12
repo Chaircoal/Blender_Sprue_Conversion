@@ -2,7 +2,9 @@
 
 import traceback
 
+import bmesh
 import bpy
+from bmesh.types import BMEdgeSeq
 from numpy import asarray
 
 from ..progress_bar import ProgressBarMixin
@@ -105,6 +107,62 @@ class SPRUE_OT_GenerateBoundaries(ProgressBarMixin, bpy.types.Operator):
             traceback.print_exc()
             self.report({"ERROR"}, f"{type(e).__name__}: {e!s}")
             return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class SPRUE_OT_RelaxBoundary(ProgressBarMixin, bpy.types.Operator):
+    bl_idname = "sprue.relax_boundary"
+    bl_label = "Relax Boundary"
+    bl_description = "Relax boundary loops between segments, so they are smoother"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = context.active_object
+        return obj is not None and obj.type == "MESH"
+
+    def steps(self, context):
+        obj = context.active_object
+
+        if len(obj.material_slots) < 2:
+            self.report({"ERROR"}, "There's no boundary loop to relax.")
+            return {"CANCELLED"}
+
+        # refresh mesh data
+        if obj.mode == "EDIT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        bpy.ops.object.mode_set(mode="EDIT")
+
+        bm_mod = bmesh.from_edit_mesh(obj.data)
+
+        boundary_edges: list[BMEdgeSeq] = []
+        yield 0.1, "Finding boundary"
+        for e in bm_mod.edges:
+            faces = e.link_faces
+            # select edges between faces with different materials
+            if len(faces) >= 2:
+                first_mat = faces[0].material_index
+                if any(f.material_index != first_mat for f in faces[1:]):
+                    boundary_edges.append(e)
+                    e.select_set(True)
+                else:
+                    e.select_set(False)
+
+        bm_mod.select_flush(False)
+
+        yield 0.5, "Relaxing boundary"
+        bmesh.ops.relax_edge_loops(
+            bm_mod,
+            geom=boundary_edges,
+            interpolation="LINEAR",
+            iterations=5,
+            even_spacing=True,
+        )
+
+        yield 0.9, "Updating mesh"
+        bm_mod.normal_update()
+        bmesh.update_edit_mesh(obj.data, loop_triangles=True, destructive=True)
+
         return {"FINISHED"}
 
 
