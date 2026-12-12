@@ -59,10 +59,10 @@ class SPRUE_OT_DrawForeground(bpy.types.Operator):
         return {"FINISHED"}
 
 
-class SPRUE_OT_GenerateBoundaries(ProgressBarMixin, bpy.types.Operator):
+class SPRUE_OT_GenerateSegments(ProgressBarMixin, bpy.types.Operator):
     """Assigns materials to segments based on the selected seed vertices."""
 
-    bl_idname = "sprue.generate_boundaries"
+    bl_idname = "sprue.generate_segments"
     bl_label = "Generate Segments"
     bl_options = {"REGISTER", "UNDO"}
 

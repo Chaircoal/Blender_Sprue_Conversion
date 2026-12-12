@@ -15,7 +15,7 @@ CLASSES = (
     properties.RelaxBoundaryProperties,
     operators.SPRUE_OT_PreprocessMesh,
     operators.SPRUE_OT_DrawForeground,
-    operators.SPRUE_OT_GenerateBoundaries,
+    operators.SPRUE_OT_GenerateSegments,
     operators.SPRUE_OT_SegmentMesh,
     operators.SPRUE_OT_RelaxBoundary,
     ui.SPRUE_PT_MeshSegment,
