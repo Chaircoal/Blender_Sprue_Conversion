@@ -9,7 +9,7 @@ class SPRUE_PT_MeshSegment(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Sprue Tool"
-    bl_order = 2
+    bl_order = 3
 
     def draw(self, context):
         layout: bpy.types.UILayout = self.layout
