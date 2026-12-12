@@ -25,9 +25,12 @@ class SPRUE_PT_MeshSegment(bpy.types.Panel):
         else:
             row.prop(props, "meshsegment_settings", text="", icon="RIGHTARROW")
         if props.meshsegment_settings:
+            col.separator()
             box = col.box()
+            box.label(text="Generate Boundaries Settings")
             box.prop(props, "lambda_weight")
             box.prop(props, "beta")
+            col.separator()
 
         # Once Blender 5.3 is released, we should use the builtin relax_edge_loops func
         relax_props = context.scene.relaxboundary_properties
@@ -38,9 +41,12 @@ class SPRUE_PT_MeshSegment(bpy.types.Panel):
         else:
             row.prop(relax_props, "relax_settings", text="", icon="RIGHTARROW")
         if relax_props.relax_settings:
+            col.separator()
             box = col.box()
+            box.label(text="Relax Boundary Settings")
             box.prop(relax_props, "iterations")
             box.prop(relax_props, "interpolation")
             box.prop(relax_props, "even_spacing")
+            col.separator()
 
         col.operator(operators.SPRUE_OT_SegmentMesh.bl_idname, icon="MOD_BOOLEAN")
