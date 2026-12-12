@@ -12,6 +12,7 @@ if "bpy" in locals():
 
 CLASSES = (
     properties.MeshSegmentProperties,
+    properties.RelaxBoundaryProperties,
     operators.SPRUE_OT_PreprocessMesh,
     operators.SPRUE_OT_DrawForeground,
     operators.SPRUE_OT_GenerateBoundaries,
@@ -28,9 +29,14 @@ def register():
     bpy.types.Scene.meshsegment_properties = bpy.props.PointerProperty(
         type=properties.MeshSegmentProperties
     )
+    bpy.types.Scene.relaxboundary_properties = bpy.props.PointerProperty(
+        type=properties.RelaxBoundaryProperties
+    )
 
 
 def unregister():
+    if hasattr(bpy.types.Scene, "relaxboundary_properties"):
+        del bpy.types.Scene.relaxboundary_properties
     if hasattr(bpy.types.Scene, "meshsegment_properties"):
         del bpy.types.Scene.meshsegment_properties
 

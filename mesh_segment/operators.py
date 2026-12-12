@@ -162,12 +162,14 @@ class SPRUE_OT_RelaxBoundary(ProgressBarMixin, bpy.types.Operator):
         bm_mod.select_flush(False)
 
         yield 0.5, "Relaxing boundary"
+        props = context.scene.relaxboundary_properties
+
         bmesh.ops.relax_edge_loops(
             bm_mod,
             geom=boundary_edges,
-            interpolation="LINEAR",
-            iterations=5,
-            even_spacing=True,
+            interpolation=props.interpolation,
+            iterations=props.iterations,
+            even_spacing=props.even_spacing,
         )
 
         yield 0.9, "Updating mesh"
