@@ -32,8 +32,8 @@ class SPRUE_OT_BuildSprue(ProgressBarMixin, bpy.types.Operator):
         parts = layout_utils.get_all_part_volume()
         injection_obj = gates_utils.add_gate_cylinder(
             collection,
-            Vector((0, 0, 0)),
-            Vector((0, 0, config.sprue_height)),
+            Vector((0, 0, -config.frame_diameter / 2)),
+            Vector((0, 0, config.frame_diameter / 2)),
             config.injection_diameter,
             "Main_Injection_Sprue",
         )
