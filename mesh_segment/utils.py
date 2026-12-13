@@ -8,13 +8,16 @@ from scipy.sparse.csgraph import connected_components
 from sklearn.mixture import GaussianMixture
 
 from ..mesh_utils import (
+    clean_bmesh,
     get_edge_verts,
     get_face_verts,
     get_selected_vertices,
     get_v_coords,
+    repair_non_manifold,
 )
 from . import exceptions
 
+# Generate segments consts
 NUM_BG_SAMPLES = 1000
 EPSILON = 1e-6  # prevent invalid math ops like doing log(0)
 K = 1e12  # "sufficiently large" constant to prevent seed verts from being labelled bg
@@ -36,6 +39,12 @@ PART_PALETTE = (
     (0.1170, 0.0762, 0.3095, 1.0),  # 604E97 violet
     (0.4508, 0.0578, 0.1500, 1.0),  # B3446C raspberry
 )
+
+# Fill part consts
+FILL_INSET_THICKNESS = 1.0  # thickness of the inset ring
+FILL_SUBDIV_EDGE_FACTOR = 2  # split leftover cap edges longer than this * avg edge len
+FILL_SUBDIV_PASSES = 8  # max subdivision passes over the leftover cap faces
+FILL_SMOOTH_PASSES = 50  # smoothing passes over the subdivided cap verts
 
 
 def get_sdf(mesh: bpy.types.Mesh) -> list:
@@ -373,23 +382,97 @@ def next_colour_index(scene: bpy.types.Scene, current: int) -> int:
     return index
 
 
-def fill_mesh(mesh: bpy.types.Mesh, use_beauty: bool = False):
+def fill_mesh(mesh: bpy.types.Mesh, use_beauty: bool = True):
     """
-    Fills all boundary loops of a given mesh using triangle fill.
+    Fills all boundary loops of a given mesh.
+
+    Each loop is filled with an n-gon and inset once. The inner face is triangulated, then its edges are subdivided until they are roughly the average edge length of the mesh. The vertices inside the ring are smoothed.
     """
     bm: bmesh.types.BMesh = bmesh.new()
 
     bm.from_mesh(mesh)
+    clean_bmesh(bm)
 
-    boundary_edges: list[bmesh.types.BMEdge] = [
-        e for e in bm.edges if len(e.link_faces) == 1
-    ]
-    if boundary_edges:
-        bmesh.ops.triangle_fill(
-            bm, edges=boundary_edges, use_beauty=use_beauty, use_dissolve=False
+    # parameters for triangulation
+    method = "BEAUTY" if use_beauty else "FIXED"
+    ngon_method = "BEAUTY" if use_beauty else "EAR_CLIP"
+
+    # stores the cap faces
+    cap_layer = bm.faces.layers.int.new("_sprue_cap")
+    boundary_edges: list[bmesh.types.BMEdge] = [e for e in bm.edges if e.is_boundary]
+
+    edge_verts = get_edge_verts(len(mesh.edges), mesh)
+    coords = get_v_coords(mesh)
+    avg_edge_len = float(
+        np.linalg.norm(
+            coords[edge_verts[:, 0]] - coords[edge_verts[:, 1]], axis=1
+        ).mean()
+    )
+    max_len = FILL_SUBDIV_EDGE_FACTOR * avg_edge_len
+
+    inner_faces = bmesh.ops.holes_fill(
+        bm, edges=boundary_edges, sides=len(boundary_edges)
+    )["faces"]
+
+    # make an inset ring (kind of acts like a bevelled edge)
+    bmesh.ops.inset_region(
+        bm,
+        faces=inner_faces,
+        thickness=FILL_INSET_THICKNESS,
+        depth=0.0,
+        use_boundary=True,
+        use_even_offset=False,
+        use_interpolate=True,
+        use_relative_offset=True,
+    )
+
+    for f in inner_faces:
+        f[cap_layer] = 1
+    bmesh.ops.triangulate(
+        bm, faces=inner_faces, quad_method=method, ngon_method=ngon_method
+    )
+
+    # subdivide long edges inside the inset ring
+    for _ in range(FILL_SUBDIV_PASSES):
+        long_edges = list(
+            {
+                e
+                for f in bm.faces
+                if f[cap_layer] == 1  # face inside the inset ring
+                for e in f.edges
+                if e.calc_length() > max_len
+            }
         )
-        bm.to_mesh(mesh)
+        if not long_edges:
+            break
+        bmesh.ops.subdivide_edges(bm, edges=long_edges, cuts=1, use_grid_fill=True)
 
+    bmesh.ops.triangulate(
+        bm,
+        faces=[f for f in bm.faces if len(f.verts) > 3],
+        quad_method=method,
+        ngon_method=ngon_method,
+    )
+
+    # smooth the vertices inside the inset ring
+    smooth_verts = [v for v in bm.verts if all(f[cap_layer] == 1 for f in v.link_faces)]
+    bm.faces.layers.int.remove(cap_layer)
+    for _ in range(FILL_SMOOTH_PASSES):
+        bmesh.ops.smooth_vert(
+            bm,
+            verts=smooth_verts,
+            factor=1,
+            use_axis_x=True,
+            use_axis_y=True,
+            use_axis_z=True,
+        )
+
+    # clean, repair, update
+    clean_bmesh(bm)
+    repair_non_manifold(bm, use_beauty=use_beauty)
+
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+
+    bm.to_mesh(mesh)
     bm.free()
-
     mesh.update()

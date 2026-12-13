@@ -229,7 +229,7 @@ class SPRUE_OT_SegmentMesh(ProgressBarMixin, bpy.types.Operator):
                 o["_sprue_colour"] = utils.next_colour_index(
                     context.scene, remainder_colour
                 )
-            utils.fill_mesh(o.data)
+            utils.fill_mesh(o.data, use_beauty=True)
 
         # Make the bg labelled piece the only selected and active object
         remainder = next(

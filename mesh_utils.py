@@ -6,6 +6,8 @@ import bmesh
 import bpy
 import numpy as np
 
+MAX_REPAIR_ITERATIONS = 100  # failsafe for the repair_non_manifold() loop
+
 
 def get_bmesh(obj):
     """Return a BMesh from the object (in edit or object mode)."""
@@ -154,3 +156,87 @@ def compute_face_curvature(bm):
             curvatures = [(c - mn) / (mx - mn) for c in curvatures]
 
     return curvatures
+
+
+def _delete_loose(bm: bmesh.types.BMesh):
+    """Deletes edges with no faces, then verts left with no edges."""
+    loose_edges = [e for e in bm.edges if not e.link_faces]
+    if loose_edges:
+        bmesh.ops.delete(bm, geom=loose_edges, context="EDGES")
+
+    loose_verts = [v for v in bm.verts if not v.link_edges]
+    if loose_verts:
+        bmesh.ops.delete(bm, geom=loose_verts, context="VERTS")
+
+
+def _delete_interior_faces(bm: bmesh.types.BMesh):
+    """Deletes faces whose edges are all shared by 3+ faces (bmesh equivalent of `select_interior_faces`)."""
+    interior = [f for f in bm.faces if all(len(e.link_faces) > 2 for e in f.edges)]
+    if interior:
+        bmesh.ops.delete(bm, geom=interior, context="FACES")
+
+
+def repair_non_manifold(
+    bm: bmesh.types.BMesh,
+    use_beauty: bool = True,
+    max_iterations: int = MAX_REPAIR_ITERATIONS,
+):
+    """
+    Tries to repair leftover non-manifold geometry (modelled on the 3D-Print Toolbox's "Make Manifold").
+
+    - Deletes loose geometry & interior faces
+    - Loops: fills every hole (each boundary loop separately), then deletes wire edges & non-manifold vertices. Stops once a mesh state repeats (or `max_iterations` is reached).
+    - Recalculates normals to point outward
+    """
+
+    def fill_holes():
+        boundary_edges = [e for e in bm.edges if e.is_boundary]
+        if not boundary_edges:
+            return
+        res = bmesh.ops.holes_fill(bm, edges=boundary_edges, sides=0)
+        new_faces = res["faces"]
+        if new_faces:
+            bmesh.ops.triangulate(
+                bm,
+                faces=new_faces,
+                quad_method="BEAUTY" if use_beauty else "FIXED",
+                ngon_method="BEAUTY" if use_beauty else "EAR_CLIP",
+            )
+
+    _delete_loose(bm)
+    _delete_interior_faces(bm)
+
+    seen = set()
+    for _ in range(max_iterations):
+        state = (len(bm.verts), len(bm.edges), len(bm.faces))
+        if state in seen:
+            break
+        seen.add(state)
+
+        fill_holes()
+
+        bad_verts = [v for v in bm.verts if not v.is_manifold and not v.is_boundary]
+        if bad_verts:
+            bmesh.ops.delete(bm, geom=bad_verts, context="VERTS")
+        _delete_loose(bm)
+
+    fill_holes()
+    _delete_loose(bm)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+
+
+def clean_bmesh(
+    bm: bmesh.types.BMesh,
+    merge_dist: float = 1e-6,
+):
+    """
+    Cleans a BMesh using the following steps:
+
+    - Merges duplicate verts (within `merge_dist` of each other)
+    - Dissolves degenerate (zero area) edges & faces
+    - Deletes edges with no faces, then verts with no edges
+    """
+    bmesh.ops.remove_doubles(bm, verts=bm.verts[:], dist=merge_dist)
+    bmesh.ops.dissolve_degenerate(bm, edges=bm.edges[:], dist=merge_dist)
+
+    _delete_loose(bm)
