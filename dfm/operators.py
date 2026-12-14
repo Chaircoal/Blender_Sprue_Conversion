@@ -208,3 +208,37 @@ class SPRUE_OT_ClearHeatmap(bpy.types.Operator):
                         space.shading.color_type = "MATERIAL"
         self.report({"INFO"}, "Heatmap cleared.")
         return {"FINISHED"}
+
+
+class SPRUE_OT_AutoRepair(ProgressBarMixin, bpy.types.Operator):
+    """Try to repair non-manifold geometry of the mesh"""
+
+    bl_idname = "sprue.auto_repair"
+    bl_label = "Auto Repair"
+    bl_options = {"REGISTER", "UNDO"}
+    bl_description = "Try to repair non-manifold geometry of the mesh"
+
+    def steps(self, context):
+        obj = context.active_object
+        mesh = obj.data
+        original_mode = obj.mode
+
+        # refresh mesh data
+        if original_mode == "EDIT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+
+        bpy.ops.object.mode_set(mode="EDIT")
+
+        bm = bmesh.from_edit_mesh(mesh)
+
+        yield 0.1, "Cleaning up mesh"
+        mesh_utils.clean_bmesh(bm)
+        yield 0.5, "Repairing non-manifold geometry"
+        mesh_utils.repair_non_manifold(bm)
+
+        bm.normal_update()
+        bmesh.update_edit_mesh(mesh, loop_triangles=True, destructive=True)
+
+        bpy.ops.object.mode_set(mode=original_mode)
+
+        return {"FINISHED"}

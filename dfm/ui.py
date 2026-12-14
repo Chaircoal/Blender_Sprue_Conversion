@@ -36,7 +36,9 @@ class SPRUE_PT_DFM(bpy.types.Panel):
         props = context.scene.dfm_properties
 
         box = layout.box()
-        box.operator(operators.SPRUE_OT_AnalyzeMesh.bl_idname, icon="HIDE_OFF")
+        col = box.column(align=True)
+        col.operator(operators.SPRUE_OT_AnalyzeMesh.bl_idname, icon="HIDE_OFF")
+        col.operator(operators.SPRUE_OT_AutoRepair.bl_idname, icon="MODIFIER")
 
         issues = [
             (label, getattr(props, attr_name, 0))
@@ -75,3 +77,6 @@ class SPRUE_PT_DFM(bpy.types.Panel):
                 text="Select Non-Manifold Elements",
                 icon="RESTRICT_SELECT_OFF",
             )
+
+        box.alert = False
+        box.operator(operators.SPRUE_OT_ClearHeatmap.bl_idname, icon="TRASH")
